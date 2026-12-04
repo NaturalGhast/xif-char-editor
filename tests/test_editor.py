@@ -1,0 +1,282 @@
+"""Runs the editor against a THROWAWAY copy of the world's database (never the real one).
+
+Start a copy first (see README, "Testing"), then:
+    .venv\\Scripts\\python.exe -m unittest tests.test_editor -v
+XIF_TEST_DB_PORT (default 3317) must be the copy's port; the test refuses the world's own port.
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from xifedit.service import Service, EditorError  # noqa: E402
+
+KIT = os.environ.get("XIF_KIT", r"D:\XIForeverOffline")
+PORT = int(os.environ.get("XIF_TEST_DB_PORT", "3317"))
+
+
+class EditorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="xifedit-test-")
+        cls.svc = Service(KIT, port=PORT, backup_dir=cls.tmp)
+        if PORT == int(cls.svc.db.cfg.get("db_port", 3306)):
+            raise unittest.SkipTest("refusing to test on the world's own database port")
+        if not cls.svc.db.reachable():
+            raise unittest.SkipTest(f"no test database on port {PORT}")
+        chars = cls.svc.characters()
+        cls.char = chars[0]["charid"]
+        cls.name = chars[0]["name"]
+        # every test starts from the character as it was: a saved baseline backup when there is one
+        # (_testdb/baseline-<Name>.zip, so earlier runs or trials in the page don't move the starting point)
+        import shutil
+        baseline = os.path.join(os.path.dirname(HERE), "_testdb", f"baseline-{cls.name}.zip")
+        if os.path.exists(baseline):
+            cls.original = os.path.join(cls.tmp, f"{cls.name}-before-baseline.zip")
+            shutil.copy(baseline, cls.original)
+        else:
+            conn = cls.svc.db.connect()
+            cls.original = cls.svc.db.backup(conn, cls.char, cls.name)
+            conn.close()
+
+    def setUp(self):
+        self.svc.restore(self.char, os.path.basename(self.original))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.svc.restore(cls.char, os.path.basename(cls.original))
+
+    def test_no_trusts_and_warrior_casts_nothing(self):
+        cat = self.svc.catalog()
+        self.assertFalse(any("WAR" in s["levels"] for s in cat["spells"]))
+        self.assertFalse(any(s["name"] == "Shantotto" for s in cat["spells"]))
+
+    def plan(self, *reqs):
+        return self.svc.plan(self.char, list(reqs))
+
+    def test_catalog(self):
+        cat = self.svc.catalog()
+        self.assertEqual(len(cat["jobs"]), 18)                 # ToAU era: WAR..PUP
+        self.assertEqual(cat["max_level"], 75)
+        self.assertGreater(len(cat["quests"][0]), 50)
+        self.assertNotIn(7, cat["quests"])                     # Crystal War log is WotG
+        self.assertGreater(len(cat["spells"]), 200)
+        self.assertGreater(len(cat["key_items"]), 1000)
+
+    def test_advanced_job_needs_level_30(self):
+        p = self.plan({"op": "set_level", "job": "PLD", "level": 75})
+        self.assertTrue(p["errors"], p)
+        self.assertIn("level 30", p["errors"][0]["text"])
+
+    def test_level_chain_and_apply(self):
+        reqs = [{"op": "set_level", "job": "WAR", "level": 30}, {"op": "set_level", "job": "PLD", "level": 75},
+                {"op": "set_main", "job": "PLD"}, {"op": "set_sub", "job": "WAR"}]
+        p = self.plan(*reqs)
+        self.assertEqual(p["errors"], [])
+        text = "\n".join(l["text"] for l in p["log"])
+        for quest in ("A Knights Test", "In Defiant Challenge", "Shattering Stars", "Elder Memories"):
+            self.assertIn(quest, text)
+        r = self.svc.apply(self.char, reqs)
+        self.assertTrue(r["written"] and os.path.exists(r["backup"]))
+        s = self.svc.state(self.char)
+        self.assertEqual(s["levels"]["PLD"], 75)
+        self.assertEqual(s["genkai"], 75)
+        self.assertEqual((s["mjob"], s["mlvl"], s["sjob"], s["slvl"]), (7, 75, 1, 30))   # WAR 30 < 75/2
+        self.assertIn(7, s["unlocked"])
+        self.assertTrue(s["subjob_unlocked"])
+        self.assertEqual(s["quests"][0].get(29), "done")                                  # A Knight's Test
+
+    def test_lower_cap_lowers_levels(self):
+        self.svc.apply(self.char, [{"op": "set_level", "job": "WAR", "level": 75}])
+        r = self.svc.apply(self.char, [{"op": "set_genkai", "cap": 55}])
+        s = self.svc.state(self.char)
+        self.assertEqual((s["genkai"], s["levels"]["WAR"]), (55, 55))
+        self.assertTrue(any("Shattering Stars" in l["text"] for l in r["log"]))
+
+    def test_lock_main_job_refused(self):
+        self.svc.apply(self.char, [{"op": "set_level", "job": "WAR", "level": 30},
+                                   {"op": "set_main", "job": "PLD"}])
+        p = self.plan({"op": "lock_job", "job": "PLD"})
+        self.assertTrue(p["errors"])
+        p = self.plan({"op": "set_main", "job": "WAR"}, {"op": "lock_job", "job": "PLD"})
+        self.assertEqual(p["errors"], [])
+
+    def test_spells(self):
+        before = len(self.svc.state(self.char)["spells"])
+        self.svc.apply(self.char, [{"op": "set_level", "job": "WHM", "level": 40}, {"op": "learn_all"}])
+        after = self.svc.state(self.char)["spells"]
+        self.assertGreater(len(after), before + 20)
+        cat = {s["id"]: s for s in self.svc.catalog()["spells"]}
+        for sid in after:
+            self.assertFalse(cat[sid]["quest"])
+        p = self.plan({"op": "learn_spell", "spell": 3})                                   # Cure III: WHM 21
+        self.assertEqual(p["errors"], [])
+        p = self.plan({"op": "learn_spell", "spell": 4})                                   # Cure IV: WHM 41
+        self.assertTrue(p["errors"])
+
+    def test_items_and_gil(self):
+        r = self.svc.apply(self.char, [{"op": "add_item", "item": 4116, "qty": 3, "container": 0},     # Hi-Potion
+                                       {"op": "add_item", "item": 16555, "qty": 1, "container": 1},    # Ridill (Rare)
+                                       {"op": "set_gil", "amount": 1234567}])
+        self.assertTrue(r["written"])
+        s = self.svc.state(self.char)
+        self.assertEqual(s["gil"], 1234567)
+        inv = {b["id"]: b for b in s["bags"]}
+        self.assertEqual(sum(i["qty"] for i in inv[0]["items"] if i["item"] == 4116), 3)
+        self.assertTrue(any(i["item"] == 16555 for i in inv[1]["items"]))
+        p = self.plan({"op": "add_item", "item": 16555, "qty": 1, "container": 0})
+        self.assertIn("Rare", p["errors"][0]["text"])
+        p = self.plan({"op": "add_item", "item": 65535, "qty": 1, "container": 0})
+        self.assertTrue(p["errors"])
+
+    def test_fame_quest_keyitem_title(self):
+        cat = self.svc.catalog()
+        ki = next(k["id"] for k in cat["key_items"] if k["name"] == "Chocobo License")
+        r = self.svc.apply(self.char, [{"op": "set_fame", "area": "sandoria", "level": 9},
+                                       {"op": "set_quest", "log": 0, "quest": 58, "status": "done"},   # Mog exit quest
+                                       {"op": "key_item", "ki": ki, "on": True},
+                                       {"op": "title", "title": 5, "current": True}])
+        s = self.svc.state(self.char)
+        self.assertEqual(s["fame"]["sandoria"]["level"], 9)
+        self.assertEqual(s["quests"][0].get(58), "done")
+        self.assertIn(ki, s["key_items"])
+        self.assertEqual(s["title"], 5)
+        self.assertTrue(any("Mog House exit" in l["text"] for l in r["log"]))
+
+    def test_identity(self):
+        conn = self.svc.db.connect()                                     # any other character's name (a bot's, say)
+        cur = conn.cursor()
+        cur.execute("SELECT charname FROM chars WHERE charid <> ? LIMIT 1", (self.char,))
+        taken = cur.fetchone()[0]
+        conn.close()
+        p = self.plan({"op": "rename", "name": str(taken)})
+        self.assertTrue(p["errors"])
+        p = self.plan({"op": "rename", "name": "bad name"})
+        self.assertTrue(p["errors"])
+        self.svc.apply(self.char, [{"op": "rename", "name": "Testedname"}, {"op": "set_look", "race": 8, "face": 3, "size": 2}])
+        s = self.svc.state(self.char)
+        self.assertEqual((s["name"], s["race"], s["face"], s["size"]), ("Testedname", 8, 3, 2))
+        self.svc.apply(self.char, [{"op": "rename", "name": self.name}])
+
+    def test_unlock_quest_unlocks_job(self):
+        self.svc.apply(self.char, [{"op": "set_level", "job": "BLM", "level": 30}])
+        p = self.plan({"op": "set_quest", "log": 1, "quest": self._qid(1, "Blade of Darkness"), "status": "done"})
+        self.assertEqual(p["errors"], [])
+        self.assertTrue(any("Dark Knight unlocked" in l["text"] for l in p["log"]))
+
+    def test_bypass_requirements_one_by_one(self):
+        reqs = [{"op": "unlock_job", "job": "PLD"}, {"op": "subjob", "on": True}, {"op": "set_genkai", "cap": 75}]
+        p = self.plan(*reqs)
+        self.assertEqual(len(p["errors"]), 3, p)                       # all three need levels the character doesn't have
+        ids = [e["req"] for e in p["errors"]]
+        self.assertEqual(ids, ["adv_job:PLD", "subjob_level", "limit_break:75"])
+        p = self.svc.plan(self.char, reqs, {"bypass": ids[:1]})        # just the one
+        self.assertEqual([e["req"] for e in p["errors"]], ids[1:])
+        p = self.svc.plan(self.char, reqs, {"bypass": ids})
+        self.assertEqual(p["errors"], [], p)
+        self.assertEqual(p["bypassed"], sorted(ids))
+        self.assertEqual(sum(1 for l in p["log"] if l["kind"] == "bypass"), 3)
+        self.svc.apply(self.char, reqs, {"bypass": ids})
+        s = self.svc.state(self.char)
+        self.assertIn(7, s["unlocked"])
+        self.assertTrue(s["subjob_unlocked"])
+        self.assertEqual(s["genkai"], 75)
+        self.assertEqual(s["levels"]["PLD"], 1)                         # unlocking doesn't level anything
+
+    def test_prerequisite_queued_later_runs_first(self):
+        reqs = [{"op": "unlock_job", "job": "PLD"}, {"op": "learn_all", "scope": "PLD"},
+                {"op": "set_level", "job": "WAR", "level": 30}]
+        p = self.plan(*reqs)
+        self.assertEqual(p["errors"], [], p)
+        self.assertEqual(p["order"], [2, 0, 1])
+        self.assertEqual(p["moved"]["0"]["after"], [2])
+        self.assertIn("30", p["moved"]["0"]["why"])
+        self.assertEqual(p["log"][0]["index"], 2)                       # log lines say which request made them
+        p = self.plan(*[reqs[i] for i in p["order"]])                   # the page re-sends them in that order
+        self.assertEqual((p["errors"], p["moved"]), ([], {}))
+        r = self.svc.apply(self.char, reqs)
+        self.assertTrue(r["written"])
+        self.assertIn(7, self.svc.state(self.char)["unlocked"])
+
+    def test_spell_and_rare_bypass(self):
+        p = self.plan({"op": "learn_spell", "spell": 4})                                   # Cure IV: WHM 41
+        self.assertEqual(p["errors"][0]["req"], "spell_level:4")
+        p = self.svc.plan(self.char, [{"op": "learn_spell", "spell": 4}], {"bypass": ["spell_level:4"]})
+        self.assertEqual(p["errors"], [])
+        p = self.plan({"op": "add_item", "item": 16555, "qty": 2, "container": 0})          # Ridill (Rare) x2
+        self.assertEqual(p["errors"][0]["req"], "rare:16555")
+
+    def test_feature_unlocks(self):
+        cat = self.svc.catalog()["features"]
+        self.assertEqual(len(cat["gobbiebag"]), 10)
+        reqs = [{"op": "gobbiebag", "parts": 10}, {"op": "mog_locker", "state": "lease", "days": 30, "access": 1},
+                {"op": "mog_sack", "size": 80}, {"op": "outpost", "region": "all", "on": True},
+                {"op": "runic_portal", "portal": "all", "on": True}]
+        p = self.plan(*reqs)
+        fame_errs = [e for e in p["errors"] if e.get("req", "").startswith("jeuno_fame")]
+        if fame_errs:
+            self.assertEqual(p["order"], list(range(len(reqs))))        # a refused change keeps its place
+        bypass = [e["req"] for e in fame_errs]
+        # the sack needs an 80 inventory: fine in a START_INVENTORY 80 world, else it waits for the Gobbiebag
+        p = self.svc.plan(self.char, reqs, {"bypass": bypass})
+        self.assertEqual(p["errors"], [], p)
+        self.svc.apply(self.char, reqs, {"bypass": bypass})
+        f = self.svc.state(self.char)["features"]
+        self.assertEqual(f["gobbiebag"]["parts"], 10)
+        self.assertEqual(f["gobbiebag"]["inventory"], 80)
+        self.assertEqual(f["locker"]["state"], "lease")
+        self.assertIn(f["locker"]["days_left"], (29, 30))
+        self.assertEqual(f["locker"]["access"], 1)
+        self.assertEqual(f["locker_size"], 30)
+        self.assertEqual(f["sack"], 80)
+        self.assertEqual(len(f["outposts"]), len(cat["outposts"]))
+        self.assertEqual(f["runic_portals"], [1, 2, 3, 4, 5, 6])
+        # and back again
+        self.svc.apply(self.char, [{"op": "mog_locker", "state": "closed"}, {"op": "mog_sack", "size": 0},
+                                   {"op": "outpost", "region": "all", "on": False},
+                                   {"op": "runic_portal", "portal": 3, "on": False}])
+        f = self.svc.state(self.char)["features"]
+        self.assertEqual((f["locker"]["state"], f["locker_size"], f["sack"], f["outposts"]), ("closed", 0, 0, []))
+        self.assertEqual(f["runic_portals"], [1, 2, 4, 5, 6])
+
+    def test_bag_with_items_cannot_shrink(self):
+        self.svc.apply(self.char, [{"op": "mog_sack", "size": 30},
+                                   {"op": "add_item", "item": 4116, "qty": 1, "container": 6}])
+        p = self.plan({"op": "mog_sack", "size": 0})
+        self.assertTrue(p["errors"])
+        self.assertNotIn("req", p["errors"][0])                         # a hard limit: no bypass
+
+    def test_learn_all_one_job(self):
+        self.svc.apply(self.char, [{"op": "set_level", "job": "WHM", "level": 30}, {"op": "set_level", "job": "RDM", "level": 30}])
+        p = self.plan({"op": "learn_all", "scope": "RDM"})
+        self.assertEqual(p["errors"], [])
+        self.assertIn("RDM (level 30)", p["log"][0]["text"])
+        before = set(self.svc.state(self.char)["spells"])
+        self.svc.apply(self.char, [{"op": "learn_all", "scope": "RDM"}])
+        cat = {s["id"]: s for s in self.svc.catalog()["spells"]}
+        new = set(self.svc.state(self.char)["spells"]) - before
+        self.assertGreater(len(new), 20)
+        for sid in new:                                                    # only what RDM 30 learns
+            self.assertLessEqual(cat[sid]["levels"].get("RDM", 99), 30, cat[sid]["name"])
+        names = {cat[sid]["name"] for sid in new}
+        self.assertIn("Gravity", names)                                    # RDM only (21)
+        self.assertNotIn("Dia II", names)                                  # RDM 31
+        self.assertNotIn("Banish", names)                                  # WHM/PLD only, though WHM is 30 too
+        self.assertNotIn("Phalanx", names)                                 # RDM 33
+        p = self.plan({"op": "learn_all", "scope": "PLD"})
+        self.assertTrue(p["errors"])                                                         # locked
+
+    def _qid(self, log, name):
+        return next(q["id"] for q in self.svc.catalog()["quests"][log] if q["name"] == name)
+
+    def test_refused_edit_writes_nothing(self):
+        with self.assertRaises(EditorError):
+            self.svc.apply(self.char, [{"op": "set_gil", "amount": 5}, {"op": "set_level", "job": "PLD", "level": 75}])
+        self.assertNotEqual(self.svc.state(self.char)["gil"], 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

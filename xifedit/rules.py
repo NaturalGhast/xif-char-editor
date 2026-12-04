@@ -1,0 +1,283 @@
+"""Game rules the editor follows, read from the XI Forever server's own scripts and settings where they live there.
+
+Everything here is read-only: settings (level cap, era switches), enum names (quests, key items, titles) and the
+fame table come from server/settings and server/scripts, so the editor follows the world it edits.
+"""
+import os
+import re
+
+# ----- jobs -----
+JOBS = ("WAR", "MNK", "WHM", "BLM", "RDM", "THF", "PLD", "DRK", "BST", "BRD", "RNG", "SAM", "NIN", "DRG", "SMN",
+        "BLU", "COR", "PUP", "DNC", "SCH", "GEO", "RUN")
+JOB_NAMES = ("Warrior", "Monk", "White Mage", "Black Mage", "Red Mage", "Thief", "Paladin", "Dark Knight", "Beastmaster",
+             "Bard", "Ranger", "Samurai", "Ninja", "Dragoon", "Summoner", "Blue Mage", "Corsair", "Puppetmaster",
+             "Dancer", "Scholar", "Geomancer", "Rune Fencer")
+JOB_COLUMNS = tuple(j.lower() for j in JOBS)          # char_jobs / char_exp column per job
+BASE_JOBS = range(1, 7)                               # WAR..THF: every character has them
+# Which jobs exist in each era switch (jobs 1-15 are the original game and Rise of the Zilart)
+JOB_ERA = {16: "TOAU", 17: "TOAU", 18: "TOAU", 19: "WOTG", 20: "WOTG", 21: "SOA", 22: "SOA"}
+
+# The quest that unlocks each advanced job (scripts/quests: player:unlockJob), with the gesture key item and title
+# its completion gives. (log name, quest enum name, key item enum name, title enum name, extra spell)
+JOB_UNLOCK = {
+    7:  ("sandoria", "A_KNIGHTS_TEST", "JOB_GESTURE_PALADIN", "TRIED_AND_TESTED_KNIGHT", None),
+    8:  ("bastok", "BLADE_OF_DARKNESS", "JOB_GESTURE_DARK_KNIGHT", "DARK_SIDER", None),
+    9:  ("jeuno", "PATH_OF_THE_BEASTMASTER", "JOB_GESTURE_BEASTMASTER", "ANIMAL_TRAINER", None),
+    10: ("jeuno", "PATH_OF_THE_BARD", "JOB_GESTURE_BARD", "WANDERING_MINSTREL", None),
+    11: ("windurst", "THE_FANGED_ONE", "JOB_GESTURE_RANGER", "THE_FANGED_ONE", None),
+    12: ("outlands", "FORGE_YOUR_DESTINY", "JOB_GESTURE_SAMURAI", "BUSHIDO_BLADE", None),
+    13: ("bastok", "AYAME_AND_KAEDE", "JOB_GESTURE_NINJA", "SHADOW_WALKER", None),
+    14: ("sandoria", "THE_HOLY_CREST", "JOB_GESTURE_DRAGOON", "HEIR_TO_THE_HOLY_CREST", None),
+    15: ("windurst", "I_CAN_HEAR_A_RAINBOW", "JOB_GESTURE_SUMMONER", "RAINBOW_WEAVER", "carbuncle"),
+    16: ("ahtUrhgan", "AN_EMPTY_VESSEL", "JOB_GESTURE_BLUE_MAGE", "BEARER_OF_THE_MARK_OF_ZAHAK", None),
+    17: ("ahtUrhgan", "LUCK_OF_THE_DRAW", "JOB_GESTURE_CORSAIR", "SEAGULL_PHRATRIE_CREW_MEMBER", None),
+    18: ("ahtUrhgan", "NO_STRINGS_ATTACHED", "JOB_GESTURE_PUPPETMASTER", "PROUD_AUTOMATON_OWNER", None),
+}
+# Support job: either quest unlocks it (scripts/quests/otherAreas: player:unlockJob(0))
+SUBJOB_QUESTS = (("otherAreas", "ELDER_MEMORIES"), ("otherAreas", "THE_OLD_LADY"))
+
+# Limit Break: (new cap, quest) - scripts/quests/jeuno/LB0x_*.lua: player:setLevelCap(...)
+GENKAI_STEPS = (50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 99)
+LIMIT_BREAK = {
+    55: ("jeuno", "IN_DEFIANT_CHALLENGE"),
+    60: ("jeuno", "ATOP_THE_HIGHEST_MOUNTAINS"),
+    65: ("jeuno", "WHENCE_BLOWS_THE_WIND"),
+    70: ("jeuno", "RIDING_ON_THE_CLOUDS"),
+    75: ("jeuno", "SHATTERING_STARS"),
+    80: ("jeuno", "NEW_WORLDS_AWAIT"),
+    85: ("jeuno", "EXPANDING_HORIZONS"),
+    90: ("jeuno", "BEYOND_THE_STARS"),
+    95: ("jeuno", "DORMANT_POWERS_DISLODGED"),
+    99: ("jeuno", "BEYOND_INFINITY"),
+}
+# Blue Mage, Corsair and Puppetmaster break the 70 cap with a quest of their own instead of Shattering Stars
+LIMIT_BREAK_75_JOB = {16: ("ahtUrhgan", "THE_BEAST_WITHIN"), 17: ("ahtUrhgan", "BREAKING_THE_BONDS_OF_FATE"),
+                      18: ("bastok", "ACHIEVING_TRUE_POWER")}
+
+# Mog House exit quests: (quest log id, quest id, char_stats.mhflag bit) - as char_import.py
+MOG_EXIT_QUESTS = ((0, 58, 0x01), (1, 50, 0x02), (2, 65, 0x04), (3, 43, 0x08), (6, 0, 0x10))
+
+# ----- feature unlocks -----
+# Gobbiebag (scripts/quests/jeuno/The_Gobbiebag_Part_*.lua, commands/setbag.lua): (inventory size the part starts
+# from, quest enum name, Jeuno fame level it needs). Finishing a part adds 5 slots to the inventory and the satchel.
+GOBBIEBAG = ((30, "THE_GOBBIEBAG_PART_I", 1), (35, "THE_GOBBIEBAG_PART_II", 1), (40, "THE_GOBBIEBAG_PART_III", 1),
+             (45, "THE_GOBBIEBAG_PART_IV", 1), (50, "THE_GOBBIEBAG_PART_V", 3), (55, "THE_GOBBIEBAG_PART_VI", 3),
+             (60, "THE_GOBBIEBAG_PART_VII", 4), (65, "THE_GOBBIEBAG_PART_VIII", 4), (70, "THE_GOBBIEBAG_PART_IX", 5),
+             (75, "THE_GOBBIEBAG_PART_X", 5))
+BAG_MIN, BAG_MAX = 30, 80
+# Mog Locker (globals/moghouse.lua): char_vars. Expiry 0 = never opened, -1 = lease ran out, else seconds since
+# VANADIEL_EPOCH, at most INT_MAX. Access type 0 = Al Zahbi only (7 days per bronze piece), 1 = all areas (5 days).
+LOCKER_EXPIRY_VAR = "mog-locker-expiry-timestamp"
+LOCKER_ACCESS_VAR = "mog-locker-access-type"
+LOCKER_ACCESS = {0: "Al Zahbi only", 1: "All areas"}
+LOCKER_START_SIZE = 30
+VANADIEL_EPOCH = 1009810800
+INT_MAX = 2147483647
+# Mog Sack (globals/artisan.lua): bought at 30 slots, then grown to the inventory's size.
+SACK_START_SIZE = 30
+# Outpost warps (globals/conquest.lua): char_unlocks.outpost_<nation of the character> bit (region + 5)
+OUTPOST_COLUMNS = ("outpost_sandy", "outpost_bastok", "outpost_windy")
+OUTPOST_REGIONS = ((0, "Ronfaure"), (1, "Zulkheim"), (2, "Norvallen"), (3, "Gustaberg"), (4, "Derfland"),
+                   (5, "Sarutabaruta"), (6, "Kolshushu"), (7, "Aragoneu"), (8, "Fauregandi"), (9, "Valdeaunia"),
+                   (10, "Qufim Island"), (11, "Li'Telor"), (12, "Kuzotz"), (13, "Vollbow"), (14, "Elshimo Lowlands"),
+                   (15, "Elshimo Uplands"), (16, "Tu'Lia"), (17, "Movalpolos"), (18, "Tavnazian Archipelago"))
+OUTPOST_ERA = {17: "COP", 18: "COP"}
+OUTPOST_BIT_OFFSET = 5
+# Runic portals (globals/teleports.lua, besieged.lua): char_unlocks.runic_portal bit (portal number)
+RUNIC_PORTALS = ((1, "Azouph Isle"), (2, "Dvucca Isle"), (3, "Mamool Ja Training Grounds"), (4, "Halvung"),
+                 (5, "Ilrusi Atoll"), (6, "Nyzul Isle"))
+
+# quests blob: 11 logs x (32 bytes "current" + 32 bytes "completed") (src/common/mmo.h)
+QUEST_LOGS = 11
+QUEST_LOG_NAMES = ("San d'Oria", "Bastok", "Windurst", "Jeuno", "Other Areas", "Outlands", "Aht Urhgan",
+                   "Crystal War", "Abyssea", "Adoulin", "Coalition")
+QUEST_LOG_KEYS = ("sandoria", "bastok", "windurst", "jeuno", "otherAreas", "outlands", "ahtUrhgan", "crystalWar",
+                  "abyssea", "adoulin", "coalition")
+QUEST_LOG_ERA = {6: "TOAU", 7: "WOTG", 8: "ABYSSEA", 9: "SOA", 10: "SOA"}
+KEY_TABLES, KEY_TABLE_BITS = 8, 512       # key items: 8 tables x (64 bytes owned + 64 bytes seen)
+
+# ----- races and looks (char_look) -----
+RACES = {1: ("Hume", "Male"), 2: ("Hume", "Female"), 3: ("Elvaan", "Male"), 4: ("Elvaan", "Female"),
+         5: ("Tarutaru", "Male"), 6: ("Tarutaru", "Female"), 7: ("Mithra", "Female"), 8: ("Galka", "Male")}
+FACES = 16                                # 8 faces x 2 hair colours: 0..15
+# portrait files in <kit>\assets\faces: <prefix><1-8><a|b>.jpg (as the launcher's launcher_charcards.FACE_FILES)
+FACE_FILES = {1: "Hm", 2: "Hf", 3: "Em", 4: "Ef", 5: "Tm", 6: "Tf", 7: "M", 8: "G"}
+SIZES = ("Small", "Medium", "Large")
+
+# ----- fame (char_profile) -----
+FAME_AREAS = (("sandoria", "San d'Oria", "fame_sandoria"), ("bastok", "Bastok", "fame_bastok"),
+              ("windurst", "Windurst", "fame_windurst"), ("norg", "Norg", "fame_norg"))
+DEFAULT_FAME_POINTS = (0, 50, 125, 225, 325, 425, 488, 550, 613)   # level 1..9 (scripts/data/fame.lua)
+
+# ----- items and bags -----
+GIL_ITEM = 65535
+GIL_MAX = 999_999_999
+# container id -> (label, char_storage column). Only bags of the era; the Mog House "storage" (2) holds furniture only
+CONTAINERS = {0: ("Inventory", "inventory"), 1: ("Mog Safe", "safe"), 4: ("Mog Locker", "locker"),
+              5: ("Mog Satchel", "satchel"), 6: ("Mog Sack", "sack"), 7: ("Mog Case", "case")}
+ITEM_FLAG_LINKSHELL = 0x0100
+ITEM_FLAG_EX = 0x4000
+ITEM_FLAG_RARE = 0x8000
+ITEM_TYPE_CURRENCY = 8
+LINKSHELL_ITEMS = frozenset((513, 514, 515))
+# equipment slot (char_equip.equipslotid) -> char_look column it shows in, and its empty look
+EQUIP_SLOTS = ("main hand", "off hand", "ranged", "ammo", "head", "body", "hands", "legs", "feet", "neck", "waist",
+               "left ear", "right ear", "left ring", "right ring", "back")
+EQUIP_LOOK = {0: ("main", 0), 1: ("sub", 0), 2: ("ranged", 0), 4: ("head", 0), 5: ("body", 8), 6: ("hands", 8),
+              7: ("legs", 8), 8: ("feet", 8)}
+
+# ----- spells -----
+SPELL_GROUP_TRUST = 8
+# Avatars come from quests and fights, not from levels: "learn all" leaves them out unless asked
+QUEST_SPELLS = frozenset(("ifrit", "titan", "leviathan", "garuda", "shiva", "ramuh", "fenrir", "diabolos", "alexander",
+                          "odin", "atomos", "cait_sith", "siren"))
+
+NAME_RE = re.compile(r"^[A-Z][a-z]{2,14}$")
+
+
+def pretty(name):
+    """'scroll_of_cure_ii' -> 'Scroll of Cure II'."""
+    words = str(name).replace("_", " ").split()
+    small = {"of", "the", "a", "an", "and", "in", "on", "to", "for"}
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if re.fullmatch(r"[ivx]+", lw) and len(lw) <= 4:
+            out.append(lw.upper())
+        elif i and lw in small:
+            out.append(lw)
+        else:
+            out.append(lw[:1].upper() + lw[1:])
+    return " ".join(out)
+
+
+def _read(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def _enum(text):
+    return {m.group(1): int(m.group(2)) for m in re.finditer(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(\d+)", text, re.M)}
+
+
+class Rules:
+    """The world's rules, read once from its server folder."""
+
+    def __init__(self, server_dir):
+        self.server_dir = server_dir
+        main = _read(os.path.join(server_dir, "settings", "main.lua")) or \
+            _read(os.path.join(server_dir, "settings", "default", "main.lua"))
+        mapset = _read(os.path.join(server_dir, "settings", "map.lua")) or \
+            _read(os.path.join(server_dir, "settings", "default", "map.lua"))
+
+        def setting(text, name, default):
+            m = re.search(r"^\s*" + name + r"\s*=\s*(-?\d+)", text, re.M)
+            return int(m.group(1)) if m else default
+
+        self.max_level = min(99, setting(main, "MAX_LEVEL", 75))
+        self.initial_cap = setting(main, "INITIAL_LEVEL_CAP", 50)
+        self.advanced_job_level = setting(main, "ADVANCED_JOB_LEVEL", 30)
+        self.subjob_quest_level = setting(main, "SUBJOB_QUEST_LEVEL", 18)
+        self.subjob_ratio = setting(mapset, "SUBJOB_RATIO", 1)
+        self.start_inventory = max(BAG_MIN, min(BAG_MAX, setting(main, "START_INVENTORY", 30)))
+        self.unlock_outpost_warps = setting(main, "UNLOCK_OUTPOST_WARPS", 0)
+        self.eras = {"BASE": True}
+        for era in ("ROTZ", "COP", "TOAU", "WOTG", "ACP", "AMK", "ASA", "ABYSSEA", "SOA", "ROV", "TVR"):
+            self.eras[era] = setting(main, "ENABLE_" + era, 1) == 1
+
+        enum_dir = os.path.join(server_dir, "scripts", "enum")
+        self.key_items = _enum(_read(os.path.join(enum_dir, "key_item.codegen.lua")))
+        self.titles = _enum(_read(os.path.join(enum_dir, "title.codegen.lua")))
+        self.key_item_names = {v: k for k, v in self.key_items.items()}
+        self.title_names = {v: k for k, v in self.titles.items()}
+        self.quests, self.quest_ids = self._quests(os.path.join(server_dir, "scripts", "globals", "quests.lua"))
+        self.fame_points = self._fame(os.path.join(server_dir, "scripts", "data", "fame.lua"))
+
+    # -- readers --
+    @staticmethod
+    def _quests(path):
+        """{log: [(id, ENUM_NAME, implemented)]} and {(logkey, ENUM_NAME): (log, id)} from globals/quests.lua."""
+        text = _read(path)
+        log_ids = {"SANDORIA": 0, "BASTOK": 1, "WINDURST": 2, "JEUNO": 3, "OTHER_AREAS": 4, "OUTLANDS": 5,
+                   "AHT_URHGAN": 6, "CRYSTAL_WAR": 7, "ABYSSEA": 8, "ADOULIN": 9, "COALITION": 10}
+        by_log, ids = {}, {}
+        log = None
+        for line in text.splitlines():
+            head = re.match(r"\s*\[xi\.quest\.area\[xi\.questLog\.([A-Z_]+)\]\]\s*=", line)
+            if head:
+                log = log_ids.get(head.group(1))
+                continue
+            if log is None:
+                continue
+            m = re.match(r"\s*([A-Z][A-Z0-9_]*)\s*=\s*(\d+)\s*,?\s*(--.*)?$", line)
+            if m:
+                qid = int(m.group(2))
+                note = m.group(3) or ""
+                by_log.setdefault(log, []).append((qid, m.group(1), "+" in note))
+                ids[(QUEST_LOG_KEYS[log], m.group(1))] = (log, qid)
+        for log in by_log:
+            by_log[log].sort()
+        return by_log, ids
+
+    @staticmethod
+    def _fame(path):
+        text = _read(path)
+        m = re.search(r"rankPoints\s*=\s*\{(.*?)\}", text, re.S)
+        if m:
+            pts = [int(v) for _k, v in re.findall(r"\[(\d+)\]\s*=\s*(\d+)", m.group(1))]
+            if len(pts) >= 9:
+                return tuple(pts[:9])
+        return DEFAULT_FAME_POINTS
+
+    # -- questions --
+    def job_in_era(self, job):
+        era = JOB_ERA.get(job)
+        return 1 <= job <= len(JOBS) and (era is None or self.eras.get(era, False))
+
+    def era_jobs(self):
+        return [j for j in range(1, len(JOBS) + 1) if self.job_in_era(j)]
+
+    def quest_log_in_era(self, log):
+        era = QUEST_LOG_ERA.get(log)
+        return 0 <= log < QUEST_LOGS and (era is None or self.eras.get(era, False))
+
+    def quest(self, logkey, name):
+        """(log, id) of a quest by its enum name, or None if this server doesn't have it."""
+        return self.quest_ids.get((logkey, name))
+
+    def genkai_steps(self):
+        return [s for s in GENKAI_STEPS if self.initial_cap <= s <= self.max_level] or [self.max_level]
+
+    def genkai_for(self, level):
+        """The smallest level cap that allows a level."""
+        return next((s for s in self.genkai_steps() if s >= level), self.max_level)
+
+    def spell_in_era(self, content_tag):
+        return not content_tag or self.eras.get(str(content_tag).upper(), False)
+
+    def jeuno_fame_level(self, fame):
+        """Jeuno's fame level follows the three nations' (as state() shows it)."""
+        return self.fame_level((fame["fame_sandoria"] + fame["fame_bastok"] + fame["fame_windurst"]) // 2)
+
+    def fame_level(self, points):
+        level = 1
+        for i, threshold in enumerate(self.fame_points, start=1):
+            if points >= threshold:
+                level = i
+        return level
+
+    def sub_level(self, main_level, sub_job_level):
+        """The level the support job works at (map.lua SUBJOB_RATIO)."""
+        ratio = self.subjob_ratio
+        if ratio == 0:
+            cap = 0
+        elif ratio == 2:
+            cap = main_level * 2 // 3
+        elif ratio == 3:
+            cap = main_level
+        else:
+            cap = main_level // 2
+        return max(1, min(sub_job_level, cap)) if sub_job_level else 0

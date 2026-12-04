@@ -1,0 +1,761 @@
+"use strict";
+// XI Forever character editor page. Edits queue up as requests; the server previews them (with the prerequisite
+// steps it adds) and writes them only on Apply.
+
+const TOKEN = window.EDITOR_TOKEN;
+const S = { status: null, chars: [], catalog: null, state: null, charid: null, queue: [], bypass: [], tab: "identity",
+            plan: null, ui: {} };
+
+// ---------------------------------------------------------------- helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (n) => Number(n).toLocaleString();
+
+async function api(path, body) {
+  const opts = { headers: { "X-Editor-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+// In-page yes/no (window.confirm is not shown by every browser view: the Claude app's pane answers it "Cancel")
+function ask(text, okLabel = "OK") {
+  return new Promise((resolve) => {
+    const m = $("#modal");
+    $("#modalText").textContent = text;
+    $("#modalYes").textContent = okLabel;
+    m.classList.remove("hidden");
+    const done = (v) => { m.classList.add("hidden"); document.removeEventListener("keydown", key); resolve(v); };
+    const key = (e) => { if (e.key === "Escape") done(false); };
+    $("#modalYes").onclick = () => done(true);
+    $("#modalNo").onclick = () => done(false);
+    document.addEventListener("keydown", key);
+    $("#modalYes").focus();
+  });
+}
+
+// the queue and the requirements bypassed survive a reload of the page (per character, this browser tab only)
+const QKEY = (id) => `xifedit-queue-${id}`;
+const BKEY = (id) => `xifedit-bypass-${id}`;
+const options = () => ({ bypass: S.bypass });
+// what the server gets: the queue in its order, without the page's own notes (keys starting with "_")
+const requests = () => S.queue.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_"))));
+function saveQueue() {
+  if (!S.charid) return;
+  sessionStorage.setItem(QKEY(S.charid), JSON.stringify(S.queue));
+  sessionStorage.setItem(BKEY(S.charid), JSON.stringify(S.bypass));
+}
+function loadQueue() {
+  try { S.queue = JSON.parse(sessionStorage.getItem(QKEY(S.charid)) || "[]"); } catch { S.queue = []; }
+  try { S.bypass = JSON.parse(sessionStorage.getItem(BKEY(S.charid)) || "[]"); } catch { S.bypass = []; }
+}
+
+function banner(text, kind = "") {
+  const b = $("#banner");
+  if (!text) { b.classList.add("hidden"); return; }
+  b.className = "banner " + kind;
+  b.innerHTML = text;
+}
+
+function jobAbbr(id) { const j = S.catalog?.jobs.find((x) => x.id === id); return j ? j.abbr : (id ? `job ${id}` : "—"); }
+
+// ---------------------------------------------------------------- queue
+function describe(r) {
+  const c = S.catalog;
+  switch (r.op) {
+    case "set_level": return `${r.job} → level ${r.level}`;
+    case "unlock_job": return `Unlock ${r.job}`;
+    case "lock_job": return `Lock ${r.job}`;
+    case "set_genkai": return `Level cap → ${r.cap}`;
+    case "subjob": return r.on ? "Unlock support jobs" : "Lock support jobs";
+    case "set_main": return `Main job → ${r.job}`;
+    case "set_sub": return r.job ? `Support job → ${r.job}` : "Remove support job";
+    case "set_quest": { const q = (c.quests[r.log] || []).find((x) => x.id === r.quest);
+      return `Quest “${q ? q.name : r.quest}” → ${{ none: "not started", active: "in progress", done: "complete" }[r.status]}`; }
+    case "learn_spell": return `Learn ${spellName(r.spell)}`;
+    case "forget_spell": return `Forget ${spellName(r.spell)}`;
+    case "learn_all": return `Learn all spells for current levels (${{ all: "every job", main: "main job", main_sub: "main + support" }[r.scope] || r.scope}${r.avatars ? ", with avatars" : ""})`;
+    case "set_gil": return `Gil → ${num(r.amount)}`;
+    case "add_item": return `Give ${r.qty} × ${r.label || r.item} → ${c.containers.find((x) => x.id === r.container)?.name}`;
+    case "remove_item": return `Remove ${r.label || "item"} (${c.containers.find((x) => x.id === r.container)?.name} slot ${r.slot})`;
+    case "set_fame": return `${c.fame_areas.find((x) => x.key === r.area)?.name} fame → level ${r.level}`;
+    case "key_item": return `${r.on ? "Give" : "Take"} key item “${kiName(r.ki)}”`;
+    case "title": return r.current ? `Show title “${titleName(r.title)}”` : `Earn title “${titleName(r.title)}”`;
+    case "rename": return `Rename → ${r.name}`;
+    case "set_look": return "Appearance: " + [r.race != null && raceLabel(r.race), r.face != null && "face " + S.catalog.faces[r.face].label,
+      r.size != null && S.catalog.sizes[r.size]].filter(Boolean).join(", ");
+    case "gobbiebag": return r.parts ? `Gobbiebag → Parts I–${ROMAN[r.parts]} done` : "Gobbiebag → no part done";
+    case "mog_locker": return "Mog Locker → " + ({ closed: "never opened", expired: "opened, lease run out" }[r.state]
+      || `leased ${r.days === "max" ? "for good" : `for ${r.days} days`}`) + (r.access != null && r.state !== "closed" ? ` (${c.features.locker_access.find((a) => a.id === r.access)?.name})` : "");
+    case "mog_sack": return r.size ? `Mog Sack → ${r.size} slots` : "Mog Sack → not bought";
+    case "outpost": return `${r.on ? "Open" : "Close"} outpost warp: ${r.region === "all" ? "all" : c.features.outposts.find((o) => o.id === r.region)?.name}`;
+    case "runic_portal": return `${r.on ? "Attune" : "Unattune"} runic portal: ${r.portal === "all" ? "all" : c.features.runic_portals.find((o) => o.id === r.portal)?.name}`;
+  }
+  return r.op;
+}
+const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+const spellName = (id) => S.catalog.spells.find((s) => s.id === id)?.name || id;
+const kiName = (id) => S.catalog.key_items.find((s) => s.id === id)?.name || id;
+const titleName = (id) => S.catalog.titles.find((s) => s.id === id)?.name || id;
+const raceLabel = (id) => { const r = S.catalog.races.find((x) => x.id === id); return r ? `${r.race} ${r.gender}` : id; };
+
+// one request per thing: a later edit of the same thing replaces the earlier one
+function keyOf(r) {
+  switch (r.op) {
+    case "set_level": return "lvl:" + r.job;
+    case "unlock_job": case "lock_job": return "lock:" + r.job;
+    case "set_quest": return `q:${r.log}:${r.quest}`;
+    case "learn_spell": case "forget_spell": return "sp:" + r.spell;
+    case "key_item": return "ki:" + r.ki;
+    case "set_fame": return "fame:" + r.area;
+    case "remove_item": return `rm:${r.container}:${r.slot}`;
+    case "add_item": return null;
+    case "learn_all": return "la:" + r.scope;
+    case "title": return r.current ? "title:current" : "title:" + r.title;
+    case "outpost": return "op:" + r.region;
+    case "runic_portal": return "rp:" + r.portal;
+    default: return r.op;
+  }
+}
+
+function enqueue(r) {
+  const k = keyOf(r);
+  if (k) S.queue = S.queue.filter((x) => keyOf(x) !== k);
+  // "all" replaces each single outpost / portal queued before it
+  if (r.op === "outpost" && r.region === "all") S.queue = S.queue.filter((x) => x.op !== "outpost");
+  if (r.op === "runic_portal" && r.portal === "all") S.queue = S.queue.filter((x) => x.op !== "runic_portal");
+  S.queue.push(r);
+  queueChanged();
+}
+
+function unqueue(pred) { S.queue = S.queue.filter((x) => !pred(x)); queueChanged(); }
+
+// The queue shows each change with what it does (from the last preview), in the order it will be written.
+function drawQueue() {
+  const ol = $("#queue"), p = S.plan;
+  const fresh = p && p.n === S.queue.length;
+  const byIndex = {};
+  if (fresh) {
+    p.log.forEach((l) => { if (l.index != null) (byIndex[l.index] ||= []).push(l); });
+    p.errors.forEach((e) => (byIndex[e.index] ||= []).push({ kind: "error", ...e }));
+  }
+  ol.innerHTML = S.queue.map((r, i) => {
+    const lines = (byIndex[i] || []).map((l) => {
+      if (l.kind === "error") return `<div class="error">${esc(l.text)}${l.req
+        ? `<br><button class="bypass" data-bypass="${esc(l.req)}" title="${esc(l.label)}">Bypass this requirement</button>` : ""}</div>`;
+      if (l.kind === "bypass") return `<div class="bypass">${esc(l.text)} <button class="ghost" data-unbypass="${esc(l.req)}">Undo</button></div>`;
+      return `<div class="${l.kind}">${esc(l.text)}</div>`;
+    }).join("");
+    const before = S.queue.slice(0, i).map(describe);
+    const moved = r._moved && r._moved.after.some((d) => before.includes(d))
+      ? `<div class="moved">↓ moved below “${esc(r._moved.after.filter((d) => before.includes(d)).join("”, “"))}”: ${esc(r._moved.why)}</div>` : "";
+    const quiet = fresh && !lines ? '<div class="muted small">no change</div>' : "";
+    return `<li><div class="qhead"><span>${esc(describe(r))}</span><button class="ghost" data-del="${i}" title="Remove">×</button></div>
+      ${moved}<div class="preview">${lines}${quiet}</div></li>`;
+  }).join("");
+  $("#queueEmpty").classList.toggle("hidden", S.queue.length > 0);
+  ol.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => { S.queue.splice(+b.dataset.del, 1); queueChanged(); });
+  ol.querySelectorAll("[data-bypass]").forEach((b) => b.onclick = () => {
+    if (!S.bypass.includes(b.dataset.bypass)) S.bypass.push(b.dataset.bypass);
+    saveQueue(); schedulePlan(0);
+  });
+  ol.querySelectorAll("[data-unbypass]").forEach((b) => b.onclick = () => {
+    S.bypass = S.bypass.filter((x) => x !== b.dataset.unbypass);
+    saveQueue(); schedulePlan(0);
+  });
+  const reqs = fresh ? p.errors.filter((e) => e.req && !S.bypass.includes(e.req)) : [];
+  $("#bypassAll").classList.toggle("hidden", reqs.length < 2);
+  $("#bypassAll").onclick = () => { reqs.forEach((e) => S.bypass.includes(e.req) || S.bypass.push(e.req)); saveQueue(); schedulePlan(0); };
+}
+
+function queueChanged() {
+  if (S.plan) S.plan.n = -1;                       // the preview no longer matches the queue
+  saveQueue();
+  drawQueue();
+  schedulePlan();
+  render();
+}
+
+let planTimer = null;
+function schedulePlan(ms = 250) {
+  clearTimeout(planTimer);
+  planTimer = setTimeout(runPlan, ms);
+}
+
+async function runPlan() {
+  const box = $("#preview");
+  if (!S.charid || !S.queue.length) {
+    S.plan = null; box.innerHTML = "—"; box.classList.add("muted"); $("#applyBtn").disabled = true;
+    if (S.bypass.length) { S.bypass = []; saveQueue(); }
+    drawQueue(); return;
+  }
+  const sent = S.queue.slice(), sentBypass = S.bypass.join("\n");
+  try {
+    const p = await api("/api/plan", { charid: S.charid, requests: requests(), options: options() });
+    // the queue or the bypasses moved on meanwhile: a newer preview is on its way
+    if (sent.length !== S.queue.length || sent.some((r, i) => r !== S.queue[i]) || sentBypass !== S.bypass.join("\n")) return;
+    // a change that had to wait for one queued below it moves under it, so the list reads in the order it is written
+    const order = p.order || [];
+    if (order.length === S.queue.length && order.some((v, i) => v !== i)) {
+      S.queue = order.map((i) => {
+        const r = S.queue[i], m = p.moved?.[String(i)];
+        return m ? { ...r, _moved: { after: m.after.map((j) => describe(S.queue[j])), why: m.why } } : r;
+      });
+      saveQueue();
+      render();
+      schedulePlan(0);                               // preview again, in the new order
+      return;
+    }
+    // bypasses no longer needed (their change is gone, or its requirement is met now) are dropped
+    const used = new Set(p.bypassed || []);
+    if (S.bypass.some((b) => !used.has(b))) { S.bypass = S.bypass.filter((b) => used.has(b)); saveQueue(); }
+    p.n = S.queue.length;
+    S.plan = p;
+    box.classList.remove("muted");
+    const lines = [];
+    p.blockers.forEach((b) => lines.push(`<div class="blocker">${esc(b)}</div>`));
+    p.log.filter((l) => l.index == null).forEach((l) => lines.push(`<div class="${l.kind}">${esc(l.text)}</div>`));
+    if (p.errors.length) lines.push(`<div class="error">${p.errors.length} change${p.errors.length > 1 ? "s" : ""} can't be made yet (see above): fix or remove ${p.errors.length > 1 ? "them" : "it"} to apply.</div>`);
+    const n = p.log.filter((l) => l.kind !== "warn").length;
+    if (!p.errors.length && n) lines.push(`<div class="change">${n} step${n > 1 ? "s" : ""} in all, written top to bottom in one go.</div>`);
+    box.innerHTML = lines.join("") || "<span class='muted'>No change.</span>";
+    $("#applyBtn").disabled = !!(p.errors.length || p.blockers.length || !p.log.some((l) => l.kind !== "warn"));
+  } catch (e) {
+    box.innerHTML = `<div class="error">${esc(e.message)}</div>`;
+    $("#applyBtn").disabled = true;
+  }
+  drawQueue();
+}
+
+async function apply() {
+  if (!S.queue.length) return;
+  const n = S.queue.length, b = S.bypass.length;
+  if (!await ask(`Write ${n} change${n > 1 ? "s" : ""} to ${S.state.name}, in the order listed${b ? `, with ${b} requirement${b > 1 ? "s" : ""} bypassed` : ""}? A backup of the character is made first.`, "Write changes")) return;
+  $("#applyBtn").disabled = true;
+  try {
+    const r = await api("/api/apply", { charid: S.charid, requests: requests(), options: options() });
+    S.queue = []; S.bypass = [];
+    banner(r.written ? `Written. Backup: <code>${esc(r.backup)}</code> (Backups tab, or the launcher's Co-op › Restore, puts it back).` : "Nothing to write.", "ok");
+    await loadChars();
+    await loadState();
+    queueChanged();
+  } catch (e) {
+    banner(esc(e.message), "bad");
+    schedulePlan();
+  }
+}
+
+// ---------------------------------------------------------------- loading
+async function loadStatus() {
+  S.status = await api("/api/status");
+  const st = S.status;
+  const pills = [];
+  pills.push(st.db_up ? `<span class="pill ok">Database running (port ${st.db_port})${st.started_db ? ' <button id="stopDb">Stop</button>' : ""}</span>`
+    : `<span class="pill bad">Database stopped <button id="startDb">Start database</button></span>`);
+  pills.push(st.map_running ? `<span class="pill bad">World running — edits blocked (STOP it in the launcher)</span>` : `<span class="pill ok">World stopped — safe to edit</span>`);
+  pills.push(`<span class="pill">Era: ${esc(st.era.join(", "))} · cap ${st.max_level}</span>`);
+  $("#status").innerHTML = pills.join("");
+  const sb = $("#startDb"); if (sb) sb.onclick = async () => { sb.disabled = true; sb.textContent = "Starting…"; try { await api("/api/start-db", {}); await boot(); } catch (e) { banner(esc(e.message), "bad"); } };
+  const xb = $("#stopDb"); if (xb) xb.onclick = async () => { await api("/api/stop-db", {}); await loadStatus(); };
+}
+
+async function loadState() {
+  S.state = await api(`/api/state?charid=${S.charid}`);
+  render();
+}
+
+async function loadChars() {
+  S.chars = await api("/api/characters");
+  const sel = $("#charSelect");
+  sel.innerHTML = S.chars.map((c) => `<option value="${c.charid}">${esc(c.name)} — ${esc(c.job)}${c.hardcore ? " [HC]" : ""}</option>`).join("");
+  if (!S.chars.some((c) => c.charid === S.charid)) S.charid = S.chars[0]?.charid ?? null;
+  if (S.charid) sel.value = S.charid;
+}
+
+async function boot() {
+  try {
+    await loadStatus();
+    if (!S.status.db_up) { $("#panel").innerHTML = "<p class='muted'>Start the database to load characters.</p>"; return; }
+    S.catalog = await api("/api/catalog");
+    await loadChars();
+    if (!S.chars.length) { $("#panel").innerHTML = "<p>No characters on your accounts yet.</p>"; return; }
+    const sel = $("#charSelect");
+    sel.onchange = async () => {
+      const next = +sel.value;
+      if (S.queue.length && !await ask("Drop the pending changes and switch character?", "Switch")) { sel.value = S.charid; return; }
+      S.queue = []; S.bypass = []; saveQueue();
+      S.charid = next; loadQueue(); banner(""); await loadState(); queueChanged();
+    };
+    loadQueue();
+    await loadState();
+    queueChanged();
+  } catch (e) {
+    banner(esc(e.message), "bad");
+  }
+}
+
+// ---------------------------------------------------------------- tabs
+function render() {
+  if (!S.state || !S.catalog) return;
+  const fn = TABS[S.tab];
+  const panel = $("#panel");
+  const scroll = panel.querySelector(".list")?.scrollTop;
+  panel.innerHTML = fn.html();
+  fn.bind?.(panel);
+  const list = panel.querySelector(".list");
+  if (list && scroll) list.scrollTop = scroll;
+}
+
+const queued = (pred) => S.queue.find(pred);
+
+const TABS = {
+  identity: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const pendLook = queued((r) => r.op === "set_look") || {};
+      const race = pendLook.race ?? s.race, face = pendLook.face ?? s.face, size = pendLook.size ?? s.size;
+      const pendName = queued((r) => r.op === "rename");
+      return `<h2>${esc(s.name)} ${s.hardcore ? '<span class="tag hc">hardcore</span>' : ""}</h2>
+        <div class="card"><h3>Name</h3>
+          <div class="row"><input id="nameIn" type="text" maxlength="15" value="${esc(pendName ? pendName.name : s.name)}">
+          <button id="nameBtn">Queue rename</button></div>
+          <p class="muted small">3–15 letters, capital first. Must not be taken by any character in this world (bots included).
+          A backup made before a rename only restores under the old name: rename back first to restore it.</p></div>
+        <div class="card"><h3>Appearance</h3>
+          <div class="row">
+            <label>Race / gender <select id="raceIn">${c.races.map((r) => `<option value="${r.id}" ${r.id === race ? "selected" : ""}>${r.race} ${r.gender}</option>`).join("")}</select></label>
+            <label>Size <select id="sizeIn">${c.sizes.map((z, i) => `<option value="${i}" ${i === size ? "selected" : ""}>${z}</option>`).join("")}</select></label>
+            <span class="muted small">Face: ${esc(c.faces[face].label)}${face !== s.face || race !== s.race ? " (pending)" : ""}</span>
+          </div>
+          <div class="faces">${c.faces.map((f) => {
+            const prefix = c.races.find((r) => r.id === race).face_prefix;
+            const file = `${prefix}${Math.floor(f.id / 2) + 1}${"ab"[f.id % 2]}.jpg`;
+            const cls = [f.id === s.face && race === s.race ? "current" : "", f.id === face && (face !== s.face || race !== s.race) ? "chosen" : ""].join(" ");
+            return `<button class="face ${cls}" data-face="${f.id}" title="Face ${f.label}"><img src="/faces/${file}" alt="Face ${f.label}" loading="lazy"><span>${f.label}</span></button>`;
+          }).join("")}</div>
+          <p class="muted small">Gender comes with the race (Mithra are female, Galka male). Gear stays as it is.
+          Stats are never edited here: the server works them out from race, jobs, levels and gear.</p></div>
+        <div class="card"><h3>Summary</h3>
+          <p>${esc(jobAbbr(s.mjob))} ${s.mlvl}${s.sjob ? ` / ${esc(jobAbbr(s.sjob))} ${s.slvl}` : ""} · level cap ${s.genkai} · ${num(s.gil)} gil · ${s.spells.length} spells</p></div>`;
+    },
+    bind(p) {
+      $("#nameBtn", p).onclick = () => {
+        const v = $("#nameIn", p).value.trim();
+        if (v === S.state.name) unqueue((r) => r.op === "rename"); else enqueue({ op: "rename", name: v });
+      };
+      const look = (face) => {
+        const r = { op: "set_look" }, s = S.state, pend = queued((x) => x.op === "set_look") || {};
+        const race = +$("#raceIn", p).value, size = +$("#sizeIn", p).value;
+        face = face ?? pend.face ?? s.face;
+        if (race !== s.race) r.race = race;
+        if (face !== s.face) r.face = face;
+        if (size !== s.size) r.size = size;
+        if (Object.keys(r).length > 1) enqueue(r); else unqueue((x) => x.op === "set_look");
+      };
+      ["#raceIn", "#sizeIn"].forEach((id) => $(id, p).onchange = () => look());
+      p.querySelectorAll("[data-face]").forEach((b) => b.onclick = () => look(+b.dataset.face));
+    },
+  },
+
+  jobs: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const capQ = queued((r) => r.op === "set_genkai");
+      const subQ = queued((r) => r.op === "subjob");
+      const rows = c.jobs.map((j) => {
+        const unlocked = s.unlocked.includes(j.id);
+        const lq = queued((r) => r.op === "set_level" && r.job === j.abbr);
+        const lockQ = queued((r) => (r.op === "lock_job" || r.op === "unlock_job") && r.job === j.abbr);
+        const lvl = lq ? lq.level : s.levels[j.abbr];
+        const tags = (s.mjob === j.id ? '<span class="tag main">main</span>' : "") + (s.sjob === j.id ? '<span class="tag sub">support</span>' : "")
+          + (lq || lockQ ? '<span class="tag pend">pending</span>' : "");
+        const lockBtn = j.base ? '<span class="muted small">starting job</span>'
+          : unlocked ? `<button data-lock="${j.abbr}" class="danger">Lock</button>` : `<button data-unlock="${j.abbr}">Unlock</button>`;
+        return `<tr class="${unlocked ? "" : "locked"}"><td><b>${j.abbr}</b> <span class="muted">${esc(j.name)}</span> ${tags}</td>
+          <td><input type="number" min="1" max="${c.max_level}" value="${lvl || ""}" placeholder="—" data-lvl="${j.abbr}"></td>
+          <td>${lockBtn}</td>
+          <td><button data-main="${j.abbr}" ${s.mjob === j.id ? "disabled" : ""}>Main</button>
+              <button data-sub="${j.abbr}" ${s.sjob === j.id || s.mjob === j.id ? "disabled" : ""}>Support</button></td></tr>`;
+      }).join("");
+      return `<h2>Jobs</h2>
+        <div class="card"><div class="row">
+          <span>Level cap <b>${capQ ? capQ.cap : s.genkai}</b>${capQ ? ' <span class="tag pend">pending</span>' : ""}</span>
+          <span>Support jobs <b>${(subQ ? subQ.on : s.subjob_unlocked) ? "unlocked" : "locked"}</b>${subQ ? ' <span class="tag pend">pending</span>' : ""}</span>
+          <button id="toFeatures" class="ghost">Change in Feature Unlocks →</button>
+          <button id="noSub" ${s.sjob ? "" : "disabled"}>Remove support job</button>
+        </div>
+        <p class="muted small">Raising a level past the cap does the Limit Break quests for you; unlocking a job flags its quest
+          (and gives its gesture key item and title). Advanced jobs need another job at ${c.advanced_job_level} first, as in the game:
+          queue that job's level too (it moves above the unlock by itself), or bypass the requirement in Pending changes.
+          Experience inside the level resets to 0 when a level changes.</p></div>
+        <table><thead><tr><th>Job</th><th>Level</th><th>Unlock</th><th>Use as</th></tr></thead><tbody>${rows}</tbody></table>`;
+    },
+    bind(p) {
+      const s = S.state;
+      p.querySelectorAll("[data-lvl]").forEach((inp) => inp.onchange = () => {
+        const job = inp.dataset.lvl, v = parseInt(inp.value, 10);
+        if (!v || v === s.levels[job]) unqueue((r) => r.op === "set_level" && r.job === job);
+        else enqueue({ op: "set_level", job, level: v });
+      });
+      p.querySelectorAll("[data-lock]").forEach((b) => b.onclick = () => enqueue({ op: "lock_job", job: b.dataset.lock }));
+      p.querySelectorAll("[data-unlock]").forEach((b) => b.onclick = () => enqueue({ op: "unlock_job", job: b.dataset.unlock }));
+      p.querySelectorAll("[data-main]").forEach((b) => b.onclick = () => enqueue({ op: "set_main", job: b.dataset.main }));
+      p.querySelectorAll("[data-sub]").forEach((b) => b.onclick = () => enqueue({ op: "set_sub", job: b.dataset.sub }));
+      $("#noSub", p).onclick = () => enqueue({ op: "set_sub", job: null });
+      $("#toFeatures", p).onclick = () => showTab("features");
+    },
+  },
+
+  features: {
+    html() {
+      const s = S.state, c = S.catalog, F = c.features, f = s.features;
+      const pend = (op) => queued((r) => r.op === op);
+      const tag = (q) => q ? ' <span class="tag pend">pending</span>' : "";
+      // level cap and Limit Breaks
+      const capQ = pend("set_genkai"), cap = capQ ? capQ.cap : s.genkai;
+      const lbRows = F.limit_breaks.map((lb) => `<tr class="${s.genkai >= lb.cap ? "" : "locked"}"><td>${lb.cap}</td><td>${esc(lb.quest)}</td>
+          <td class="muted">a job at ${lb.needs}</td><td>${s.genkai >= lb.cap ? '<span class="st-done">done</span>' : "—"}</td></tr>`).join("");
+      const subQ = pend("subjob"), sub = subQ ? subQ.on : s.subjob_unlocked;
+      // Gobbiebag
+      const gq = pend("gobbiebag"), parts = gq ? gq.parts : f.gobbiebag.parts;
+      const gOpts = [`<option value="0" ${parts === 0 ? "selected" : ""}>no part done (${Math.max(F.start_inventory, 30)} slots)</option>`]
+        .concat(F.gobbiebag.map((g) => `<option value="${g.part}" ${g.part === parts ? "selected" : ""}>Parts I–${ROMAN[g.part]} · ${g.size} slots · needs Jeuno fame ${g.fame}</option>`)).join("");
+      // Mog Locker
+      const lq = pend("mog_locker"), lk = f.locker;
+      const lState = lq ? lq.state : lk.state, lDays = lq ? lq.days : (lk.forever ? "max" : Math.max(lk.days_left, 30));
+      const lAccess = lq?.access ?? lk.access;
+      // Mog Sack
+      const sq = pend("mog_sack"), sack = sq ? sq.size : f.sack;
+      const sackOpts = [0, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80].map((n) => `<option value="${n}" ${n === sack ? "selected" : ""}>${n ? `${n} slots` : "not bought"}</option>`).join("");
+      // outposts / portals: a single queued change wins over an "all" one
+      const opAll = queued((r) => r.op === "outpost" && r.region === "all"), rpAll = queued((r) => r.op === "runic_portal" && r.portal === "all");
+      const opOn = (id) => { const q = queued((r) => r.op === "outpost" && r.region === id); return q ? q.on : opAll ? opAll.on : f.outposts.includes(id); };
+      const rpOn = (id) => { const q = queued((r) => r.op === "runic_portal" && r.portal === id); return q ? q.on : rpAll ? rpAll.on : f.runic_portals.includes(id); };
+      const nation = ["San d'Oria", "Bastok", "Windurst"][s.nation] || "no nation";
+      return `<h2>Feature Unlocks</h2>
+        <div class="card"><h3>Level cap · Limit Breaks</h3>
+          <div class="row"><label>Level cap <select id="capIn">${c.genkai_steps.map((g) => `<option ${g === cap ? "selected" : ""}>${g}</option>`).join("")}</select></label>${tag(capQ)}
+            <span class="muted small">now ${s.genkai} · starts at ${F.initial_cap}</span></div>
+          <table><thead><tr><th>Cap</th><th>Limit Break quest</th><th>Needs</th><th>Status</th></tr></thead><tbody>${lbRows}</tbody></table>
+          <p class="muted small">Each quest is flagged complete for you (BLU, COR and PUP's own quest for 75 when that is the main job).
+            Lowering the cap lowers jobs above it. A job's level set past the cap breaks the limit too, with no extra requirement.</p></div>
+        <div class="card"><h3>Support jobs</h3>
+          <div class="row"><label><input type="checkbox" id="subIn" ${sub ? "checked" : ""}> Support jobs unlocked</label>${tag(subQ)}</div>
+          <p class="muted small">Flags Elder Memories (The Old Lady for Windurst). The game needs a job at ${c.subjob_quest_level} first.</p></div>
+        <div class="card"><h3>Gobbiebag</h3>
+          <div class="row"><select id="gobIn">${gOpts}</select>${tag(gq)}</div>
+          <p class="muted small">Now: Parts done ${f.gobbiebag.parts}/10 · inventory ${f.gobbiebag.inventory} · satchel ${f.gobbiebag.satchel || "not open"} · Jeuno fame ${f.gobbiebag.jeuno_fame}.
+            Each part grows the inventory (and the satchel) by 5, up to 80. ${F.start_inventory > 30 ? `This world starts every bag at ${F.start_inventory}, so below that the parts only change the quest log.` : ""}
+            A bag is never cut below items it holds.</p></div>
+        ${F.toau ? `<div class="card"><h3>Mog Locker</h3>
+          <div class="row"><select id="lkState">${[["closed", "never opened"], ["expired", "opened, lease run out"], ["lease", "leased"]].map(([v, t]) => `<option value="${v}" ${v === lState ? "selected" : ""}>${t}</option>`).join("")}</select>
+            <span id="lkLease" class="row ${lState === "lease" ? "" : "hidden"}" style="margin:0">
+              <label><input type="checkbox" id="lkForever" ${lDays === "max" ? "checked" : ""}> for good</label>
+              <label>for <input type="number" id="lkDays" min="1" max="9999" value="${lDays === "max" ? 30 : lDays}" ${lDays === "max" ? "disabled" : ""}> days from now</label></span>
+            <label>Access <select id="lkAccess">${F.locker_access.map((a) => `<option value="${a.id}" ${a.id === lAccess ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></label>
+            <button id="lkBtn">${lq ? "Update" : "Queue"}</button>${tag(lq)}</div>
+          <p class="muted small">Now: ${esc(lk.text)}, ${f.locker_size ? `${f.locker_size} slots` : "no slots"}. In the game Fubruhn in Aht Urhgan Whitegate opens it and
+            each Imperial Bronze Piece adds 7 days (Al Zahbi only) or 5 (all areas). Opening it gives 30 slots.</p></div>` : ""}
+        <div class="card"><h3>Mog Sack</h3>
+          <div class="row"><select id="sackIn">${sackOpts}</select>${tag(sq)}</div>
+          <p class="muted small">Now: ${f.sack ? `${f.sack} slots` : "not bought"}. The Artisan Moogle sells it at 30 slots (9,980 gil, not charged here) and grows it up to the inventory's size.</p></div>
+        <div class="card"><h3>Mog House exits</h3>
+          ${f.mog_exits.map((e) => { const q = queued((r) => r.op === "set_quest" && r.log === e.log && r.quest === e.quest);
+            const on = q ? q.status === "done" : e.status === "done";
+            return `<div class="row" style="margin:4px 0"><label><input type="checkbox" data-exit="${e.log}:${e.quest}" ${on ? "checked" : ""}> ${esc(e.log_name)}: ${esc(e.name)}</label>${tag(q)}</div>`; }).join("")}
+          <p class="muted small">Each exit comes with its quest: ticking flags the quest complete and opens the exit.</p></div>
+        <div class="card"><h3>Outpost warps <span class="muted small">(${esc(nation)}'s)</span></h3>
+          <div class="row"><button data-opall="1">All</button><button data-opall="0">None</button></div>
+          <div class="grid3">${F.outposts.map((o) => `<label><input type="checkbox" data-op="${o.id}" ${opOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
+          <p class="muted small">An outpost's warp opens when you talk to its guard. Warping there still needs the region in your nation's (or an ally's) hands, as in the game.
+            ${F.unlock_outpost_warps ? "This world's UNLOCK_OUTPOST_WARPS setting already opens some for everyone." : ""}</p></div>
+        ${F.toau ? `<div class="card"><h3>Runic portals</h3>
+          <div class="row"><button data-rpall="1">All</button><button data-rpall="0">None</button></div>
+          <div class="grid3">${F.runic_portals.map((o) => `<label><input type="checkbox" data-rp="${o.id}" ${rpOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
+          <p class="muted small">Attuned portals in Aht Urhgan Whitegate. Using one still needs assault orders or a permit, as in the game.</p></div>` : ""}`;
+    },
+    bind(p) {
+      const s = S.state, f = s.features;
+      $("#capIn", p).onchange = (e) => { const v = +e.target.value; if (v === s.genkai) unqueue((r) => r.op === "set_genkai"); else enqueue({ op: "set_genkai", cap: v }); };
+      $("#subIn", p).onchange = (e) => { if (e.target.checked === s.subjob_unlocked) unqueue((r) => r.op === "subjob"); else enqueue({ op: "subjob", on: e.target.checked }); };
+      $("#gobIn", p).onchange = (e) => { const v = +e.target.value; if (v === f.gobbiebag.parts) unqueue((r) => r.op === "gobbiebag"); else enqueue({ op: "gobbiebag", parts: v }); };
+      $("#sackIn", p).onchange = (e) => { const v = +e.target.value; if (v === f.sack) unqueue((r) => r.op === "mog_sack"); else enqueue({ op: "mog_sack", size: v }); };
+      const lk = $("#lkState", p);
+      if (lk) {
+        lk.onchange = () => $("#lkLease", p).classList.toggle("hidden", lk.value !== "lease");
+        $("#lkForever", p).onchange = (e) => { $("#lkDays", p).disabled = e.target.checked; };
+        $("#lkBtn", p).onclick = () => {
+          const r = { op: "mog_locker", state: lk.value, access: +$("#lkAccess", p).value };
+          if (r.state === "lease") r.days = $("#lkForever", p).checked ? "max" : Math.max(1, parseInt($("#lkDays", p).value, 10) || 30);
+          enqueue(r);
+        };
+      }
+      p.querySelectorAll("[data-exit]").forEach((cb) => cb.onchange = () => {
+        const [log, quest] = cb.dataset.exit.split(":").map(Number);
+        const cur = f.mog_exits.find((e) => e.log === log && e.quest === quest).status;
+        const want = cb.checked ? "done" : "none";
+        if (want === cur || (!cb.checked && cur === "active")) unqueue((r) => r.op === "set_quest" && r.log === log && r.quest === quest);
+        else enqueue({ op: "set_quest", log, quest, status: want });
+      });
+      const toggle = (op, field, id, on, have) => {
+        const all = queued((r) => r.op === op && r[field] === "all");
+        if (!all && on === have) unqueue((r) => r.op === op && r[field] === id);
+        else enqueue({ op, [field]: id, on });
+      };
+      p.querySelectorAll("[data-op]").forEach((cb) => cb.onchange = () => toggle("outpost", "region", +cb.dataset.op, cb.checked, f.outposts.includes(+cb.dataset.op)));
+      p.querySelectorAll("[data-rp]").forEach((cb) => cb.onchange = () => toggle("runic_portal", "portal", +cb.dataset.rp, cb.checked, f.runic_portals.includes(+cb.dataset.rp)));
+      p.querySelectorAll("[data-opall]").forEach((b) => b.onclick = () => enqueue({ op: "outpost", region: "all", on: b.dataset.opall === "1" }));
+      p.querySelectorAll("[data-rpall]").forEach((b) => b.onclick = () => enqueue({ op: "runic_portal", portal: "all", on: b.dataset.rpall === "1" }));
+    },
+  },
+
+  spells: {
+    html() {
+      const s = S.state, c = S.catalog, ui = S.ui;
+      const job = ui.spellJob || "";
+      const text = (ui.spellText || "").toLowerCase();
+      const known = new Set(s.spells);
+      let list = c.spells.filter((sp) => (!job || sp.levels[job]) && (!text || sp.name.toLowerCase().includes(text)));
+      if (job) list = list.slice().sort((a, b) => a.levels[job] - b.levels[job] || a.id - b.id);
+      const shown = list.slice(0, 400);
+      const items = shown.map((sp) => {
+        const q = queued((r) => (r.op === "learn_spell" || r.op === "forget_spell") && r.spell === sp.id);
+        const has = q ? q.op === "learn_spell" : known.has(sp.id);
+        const lv = Object.entries(sp.levels).map(([j, l]) => `${j}${l}`).join(" ");
+        return `<div class="item ${q ? "pending" : ""}"><input type="checkbox" data-sp="${sp.id}" ${has ? "checked" : ""}>
+          <span class="grow">${esc(sp.name)} ${sp.quest ? '<span class="tag">quest/fight</span>' : ""}</span><span class="muted small">${esc(lv)}</span></div>`;
+      }).join("");
+      const la = queued((r) => r.op === "learn_all" && r.scope === (S.ui.laScope || "all"));
+      return `<h2>Spells <span class="muted small">${s.spells.length} known</span></h2>
+        <div class="card"><h3>Learn everything the levels allow</h3><div class="row">
+          <select id="laScope"><option value="all">every unlocked job</option><option value="main">main job only</option><option value="main_sub">main + support job</option>
+            <optgroup label="one job">${c.jobs.map((j) => {
+              const lq = queued((r) => r.op === "set_level" && r.job === j.abbr);
+              const lvl = lq ? lq.level : s.levels[j.abbr];
+              const open = s.unlocked.includes(j.id) || lq || queued((r) => r.op === "unlock_job" && r.job === j.abbr);
+              return `<option value="${j.abbr}" ${S.ui.laScope === j.abbr ? "selected" : ""}>${j.abbr} ${j.name}${open ? ` (level ${lvl || 1})` : " (locked)"}</option>`;
+            }).join("")}</optgroup></select>
+          <label><input type="checkbox" id="laAv"> include avatars (normally from quests)</label>
+          <button id="laBtn">${la ? "Queued ✓" : "Queue"}</button></div>
+          <p class="muted small">Only spells of this world's era, at or below each job's current level. Apply level changes in the same batch first: the preview counts them.</p></div>
+        <div class="row"><select id="spJob"><option value="">all jobs</option>${c.jobs.map((j) => `<option ${j.abbr === job ? "selected" : ""}>${j.abbr}</option>`).join("")}</select>
+          <input id="spText" type="search" placeholder="search spells" value="${esc(ui.spellText || "")}">
+          <span class="muted small">${list.length} spells${list.length > shown.length ? ` (first ${shown.length} shown)` : ""}</span></div>
+        <div class="list">${items}</div>`;
+    },
+    bind(p) {
+      $("#laScope", p).onchange = (e) => { S.ui.laScope = e.target.value; render(); };
+      if (S.ui.laScope) $("#laScope", p).value = S.ui.laScope;
+      $("#laBtn", p).onclick = () => enqueue({ op: "learn_all", scope: $("#laScope", p).value, avatars: $("#laAv", p).checked });
+      $("#spJob", p).onchange = (e) => { S.ui.spellJob = e.target.value; render(); };
+      $("#spText", p).oninput = (e) => { S.ui.spellText = e.target.value; clearTimeout(S.ui.t); S.ui.t = setTimeout(() => { render(); const i = $("#spText"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); };
+      p.querySelectorAll("[data-sp]").forEach((cb) => cb.onchange = () => {
+        const id = +cb.dataset.sp, has = S.state.spells.includes(id);
+        if (cb.checked === has) unqueue((r) => (r.op === "learn_spell" || r.op === "forget_spell") && r.spell === id);
+        else enqueue({ op: cb.checked ? "learn_spell" : "forget_spell", spell: id });
+      });
+    },
+  },
+
+  items: {
+    html() {
+      const s = S.state, c = S.catalog, ui = S.ui;
+      const gq = queued((r) => r.op === "set_gil");
+      const bags = s.bags.map((b) => `<div class="bag"><h4>${esc(b.name)} <span class="muted small">${b.used}/${b.size}</span></h4>
+        ${b.items.length ? `<div class="list">${b.items.map((it) => {
+          const rq = queued((r) => r.op === "remove_item" && r.container === b.id && r.slot === it.slot);
+          return `<div class="item ${rq ? "pending" : ""}"><span class="grow">${esc(it.name)}${it.qty > 1 ? ` × ${it.qty}` : ""} ${it.equipped ? '<span class="tag main">equipped</span>' : ""}</span>
+            <button class="danger" data-rm="${b.id}:${it.slot}" data-label="${esc(it.name)}" ${rq ? "disabled" : ""}>Remove</button></div>`;
+        }).join("")}</div>` : '<p class="muted small">empty</p>'}</div>`).join("");
+      const results = (ui.itemResults || []).map((it) => `<div class="item"><span class="grow">${esc(it.name)}
+          ${it.rare ? '<span class="tag">Rare</span>' : ""}${it.ex ? '<span class="tag">Ex</span>' : ""}${it.level ? `<span class="tag">Lv${it.level}</span>` : ""}
+          ${it.stack > 1 ? `<span class="muted small">stack ${it.stack}</span>` : ""}</span>
+          ${it.blocked ? `<span class="muted small">${esc(it.blocked)}</span>` : `<button data-add="${it.id}" data-label="${esc(it.name)}" data-rare="${it.rare ? 1 : 0}">Add</button>`}</div>`).join("");
+      return `<h2>Items &amp; Gil</h2>
+        <div class="card"><div class="row"><label>Gil <input id="gilIn" type="number" min="0" max="999999999" style="width:150px" value="${gq ? gq.amount : s.gil}"></label>
+          <span class="muted small">Gil is carried, not stored: it lives in the inventory only (0 – 999,999,999).</span></div></div>
+        <div class="card"><h3>Give items</h3><div class="row">
+          <input id="itemQ" type="search" placeholder="search items (2+ letters)" value="${esc(ui.itemQ || "")}">
+          <label>Qty <input id="itemQty" type="number" min="1" value="${ui.itemQty || 1}"></label>
+          <label>to <select id="itemBag">${s.bags.map((b) => `<option value="${b.id}" ${b.id === (ui.itemBag ?? 0) ? "selected" : ""}>${esc(b.name)} (${b.size - b.used} free)</option>`).join("")}</select></label></div>
+          <p class="muted small">Stacks fill up to the item's stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.</p>
+          ${results ? `<div class="list">${results}</div>` : ""}</div>
+        <h3>Bags</h3><div class="grid2">${bags}</div>`;
+    },
+    bind(p) {
+      const s = S.state;
+      $("#gilIn", p).onchange = (e) => { const v = parseInt(e.target.value, 10); if (isNaN(v) || v === s.gil) unqueue((r) => r.op === "set_gil"); else enqueue({ op: "set_gil", amount: v }); };
+      $("#itemQty", p).onchange = (e) => S.ui.itemQty = Math.max(1, parseInt(e.target.value, 10) || 1);
+      $("#itemBag", p).onchange = (e) => S.ui.itemBag = +e.target.value;
+      $("#itemQ", p).oninput = (e) => {
+        S.ui.itemQ = e.target.value;
+        clearTimeout(S.ui.it);
+        S.ui.it = setTimeout(async () => {
+          try { S.ui.itemResults = await api(`/api/items?q=${encodeURIComponent(S.ui.itemQ)}`); } catch (err) { banner(esc(err.message), "bad"); }
+          render(); const i = $("#itemQ"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+        }, 250);
+      };
+      p.querySelectorAll("[data-add]").forEach((b) => b.onclick = () => {
+        const qty = b.dataset.rare === "1" ? 1 : (S.ui.itemQty || 1);
+        enqueue({ op: "add_item", item: +b.dataset.add, qty, container: S.ui.itemBag ?? 0, label: b.dataset.label });
+      });
+      p.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => {
+        const [container, slot] = b.dataset.rm.split(":").map(Number);
+        enqueue({ op: "remove_item", container, slot, label: b.dataset.label });
+      });
+    },
+  },
+
+  fame: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const rows = c.fame_areas.map((a) => {
+        const q = queued((r) => r.op === "set_fame" && r.area === a.key);
+        const lv = q ? q.level : s.fame[a.key].level;
+        return `<tr><td>${esc(a.name)}</td><td><select data-fame="${a.key}">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<option ${n === lv ? "selected" : ""}>${n}</option>`).join("")}</select>
+          ${q ? '<span class="tag pend">pending</span>' : ""}</td><td class="muted">${s.fame[a.key].points} points</td></tr>`;
+      }).join("");
+      return `<h2>Fame</h2>
+        <table><thead><tr><th>Area</th><th>Fame level</th><th>Now</th></tr></thead><tbody>${rows}
+        ${Object.entries(s.fame_derived).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v}</td><td class="muted">follows from the nations</td></tr>`).join("")}</tbody></table>
+        <p class="muted small">A new level sets the area's points to the start of that level (${c.fame_points.join(", ")}).
+          Jeuno is (San d'Oria + Bastok + Windurst) ÷ 2 and Selbina/Rabao (San d'Oria + Bastok) × 2 ÷ 3, as the server works them out.</p>`;
+    },
+    bind(p) {
+      p.querySelectorAll("[data-fame]").forEach((sel) => sel.onchange = () => {
+        const area = sel.dataset.fame, v = +sel.value;
+        if (v === S.state.fame[area].level) unqueue((r) => r.op === "set_fame" && r.area === area);
+        else enqueue({ op: "set_fame", area, level: v });
+      });
+    },
+  },
+
+  quests: {
+    html() {
+      const s = S.state, c = S.catalog, ui = S.ui;
+      const log = ui.qLog ?? c.quest_logs[0].id;
+      const flt = ui.qFilter || "all", text = (ui.qText || "").toLowerCase();
+      const st = s.quests[log] || {};
+      const list = (c.quests[log] || []).filter((q) => {
+        const cur = st[q.id] || "none";
+        return (flt === "all" || flt === cur) && (!text || q.name.toLowerCase().includes(text));
+      });
+      const items = list.map((q) => {
+        const p = queued((r) => r.op === "set_quest" && r.log === log && r.quest === q.id);
+        const cur = p ? p.status : (st[q.id] || "none");
+        return `<div class="item ${p ? "pending" : ""}"><span class="grow">${esc(q.name)} ${q.implemented ? "" : '<span class="tag" title="not scripted on this server">not scripted</span>'}</span>
+          <select data-q="${q.id}" class="st-${cur}">${["none", "active", "done"].map((v) => `<option value="${v}" ${v === cur ? "selected" : ""}>${{ none: "not started", active: "in progress", done: "complete" }[v]}</option>`).join("")}</select></div>`;
+      }).join("");
+      return `<h2>Quests</h2>
+        <div class="row"><select id="qLog">${c.quest_logs.map((l) => `<option value="${l.id}" ${l.id === log ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
+          <select id="qFilter">${[["all", "all"], ["done", "complete"], ["active", "in progress"], ["none", "not started"]].map(([v, t]) => `<option value="${v}" ${v === flt ? "selected" : ""}>${t}</option>`).join("")}</select>
+          <input id="qText" type="search" placeholder="search quests" value="${esc(ui.qText || "")}"><span class="muted small">${list.length} quests</span></div>
+        <p class="muted small">Quests that unlock something keep it in step: a job's unlock quest unlocks or locks the job, Limit Break quests move the level cap,
+          the support job quests unlock support jobs, and the Mog House exit quests open the exits. A quest's own progress inside it is cleared when its flag changes.
+          Rewards other than those (items, gil, fame) are not given.</p>
+        <div class="list">${items}</div>`;
+    },
+    bind(p) {
+      const log = S.ui.qLog ?? S.catalog.quest_logs[0].id;
+      $("#qLog", p).onchange = (e) => { S.ui.qLog = +e.target.value; render(); };
+      $("#qFilter", p).onchange = (e) => { S.ui.qFilter = e.target.value; render(); };
+      $("#qText", p).oninput = (e) => { S.ui.qText = e.target.value; clearTimeout(S.ui.t); S.ui.t = setTimeout(() => { render(); const i = $("#qText"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); };
+      p.querySelectorAll("[data-q]").forEach((sel) => sel.onchange = () => {
+        const q = +sel.dataset.q, cur = (S.state.quests[log] || {})[q] || "none";
+        if (sel.value === cur) unqueue((r) => r.op === "set_quest" && r.log === log && r.quest === q);
+        else enqueue({ op: "set_quest", log, quest: q, status: sel.value });
+      });
+    },
+  },
+
+  keyitems: {
+    html() {
+      const s = S.state, c = S.catalog, ui = S.ui;
+      const owned = new Set(s.key_items), text = (ui.kText || "").toLowerCase(), only = !!ui.kOwned;
+      const list = c.key_items.filter((k) => (!only || owned.has(k.id)) && (!text || k.name.toLowerCase().includes(text)));
+      const shown = list.slice(0, 500);
+      return `<h2>Key Items <span class="muted small">${owned.size} owned</span></h2>
+        <div class="row"><input id="kText" type="search" placeholder="search key items" value="${esc(ui.kText || "")}">
+          <label><input type="checkbox" id="kOwned" ${only ? "checked" : ""}> owned only</label>
+          <span class="muted small">${list.length}${list.length > shown.length ? ` (first ${shown.length} shown)` : ""}</span></div>
+        <p class="muted small">Key items are given as already seen. Some come from later expansions: the server simply ignores what it has no use for.</p>
+        <div class="list">${shown.map((k) => {
+          const q = queued((r) => r.op === "key_item" && r.ki === k.id);
+          const has = q ? q.on : owned.has(k.id);
+          return `<div class="item ${q ? "pending" : ""}"><input type="checkbox" data-ki="${k.id}" ${has ? "checked" : ""}><span class="grow">${esc(k.name)}</span><span class="muted small">#${k.id}</span></div>`;
+        }).join("")}</div>`;
+    },
+    bind(p) {
+      $("#kText", p).oninput = (e) => { S.ui.kText = e.target.value; clearTimeout(S.ui.t); S.ui.t = setTimeout(() => { render(); const i = $("#kText"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); };
+      $("#kOwned", p).onchange = (e) => { S.ui.kOwned = e.target.checked; render(); };
+      p.querySelectorAll("[data-ki]").forEach((cb) => cb.onchange = () => {
+        const ki = +cb.dataset.ki;
+        if (cb.checked === S.state.key_items.includes(ki)) unqueue((r) => r.op === "key_item" && r.ki === ki);
+        else enqueue({ op: "key_item", ki, on: cb.checked });
+      });
+    },
+  },
+
+  titles: {
+    html() {
+      const s = S.state, c = S.catalog, ui = S.ui;
+      const owned = new Set(s.titles), text = (ui.tText || "").toLowerCase(), only = !!ui.tOwned;
+      const cq = queued((r) => r.op === "title" && r.current);
+      const current = cq ? cq.title : s.title;
+      const list = c.titles.filter((t) => (!only || owned.has(t.id)) && (!text || t.name.toLowerCase().includes(text)));
+      const shown = list.slice(0, 500);
+      return `<h2>Titles <span class="muted small">${owned.size} earned · showing “${esc(titleName(current) || "none")}”</span></h2>
+        <div class="row"><input id="tText" type="search" placeholder="search titles" value="${esc(ui.tText || "")}">
+          <label><input type="checkbox" id="tOwned" ${only ? "checked" : ""}> earned only</label></div>
+        <div class="list">${shown.map((t) => {
+          const q = queued((r) => r.op === "title" && !r.current && r.title === t.id);
+          const has = owned.has(t.id) || !!q || current === t.id;
+          return `<div class="item ${q ? "pending" : ""}"><span class="grow">${esc(t.name)}</span>
+            ${has ? '<span class="muted small">earned</span>' : `<button data-earn="${t.id}">Earn</button>`}
+            <button data-show="${t.id}" ${current === t.id ? "disabled" : ""}>Show</button></div>`;
+        }).join("")}</div>`;
+    },
+    bind(p) {
+      $("#tText", p).oninput = (e) => { S.ui.tText = e.target.value; clearTimeout(S.ui.t); S.ui.t = setTimeout(() => { render(); const i = $("#tText"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); };
+      $("#tOwned", p).onchange = (e) => { S.ui.tOwned = e.target.checked; render(); };
+      p.querySelectorAll("[data-earn]").forEach((b) => b.onclick = () => enqueue({ op: "title", title: +b.dataset.earn }));
+      p.querySelectorAll("[data-show]").forEach((b) => b.onclick = () => enqueue({ op: "title", title: +b.dataset.show, current: true }));
+    },
+  },
+
+  backups: {
+    html() {
+      const s = S.state;
+      return `<h2>Backups of ${esc(s.name)}</h2>
+        <p class="muted small">Every Apply writes one first, in the launcher's own format (folder: ${esc(S.status.backup_dir)}).
+          Restoring puts the whole character back as it was then; it needs the world stopped.</p>
+        ${s.backups.length ? `<div class="list">${s.backups.map((f) => `<div class="item"><span class="grow">${esc(f)}</span><button data-restore="${esc(f)}" class="danger">Restore</button></div>`).join("")}</div>`
+          : '<p class="muted">No backups yet.</p>'}`;
+    },
+    bind(p) {
+      p.querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
+        if (!await ask(`Put ${S.state.name} back exactly as saved in ${b.dataset.restore}? Everything since then is replaced.`, "Restore")) return;
+        try { await api("/api/restore", { charid: S.charid, file: b.dataset.restore }); banner(`Restored from ${esc(b.dataset.restore)}.`, "ok"); S.queue = []; await loadChars(); await loadState(); queueChanged(); }
+        catch (e) { banner(esc(e.message), "bad"); }
+      });
+    },
+  },
+};
+
+// ---------------------------------------------------------------- wire up
+function showTab(tab) {
+  document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
+  S.tab = tab;
+  render();
+}
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
+$("#applyBtn").onclick = apply;
+$("#clearBtn").onclick = () => { S.queue = []; S.bypass = []; queueChanged(); };
+setInterval(() => loadStatus().then(() => { if (S.queue.length) schedulePlan(); }).catch(() => {}), 15000);
+boot();

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XI Forever – Character Editor</title>
+<link rel="stylesheet" href="/static/style.css">
+<script>window.EDITOR_TOKEN = "__TOKEN__";</script>
+</head>
+<body>
+<header>
+  <div class="brand">XI Forever <span>Character Editor</span> <small class="by">v__VERSION__ · by __AUTHOR__</small></div>
+  <div id="status" class="status"></div>
+  <label class="charpick">Character
+    <select id="charSelect"></select>
+  </label>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main>
+  <nav id="tabs">
+    <button data-tab="identity" class="active">Identity</button>
+    <button data-tab="jobs">Jobs</button>
+    <button data-tab="features">Feature Unlocks</button>
+    <button data-tab="spells">Spells</button>
+    <button data-tab="items">Items &amp; Gil</button>
+    <button data-tab="fame">Fame</button>
+    <button data-tab="quests">Quests</button>
+    <button data-tab="keyitems">Key Items</button>
+    <button data-tab="titles">Titles</button>
+    <button data-tab="backups">Backups</button>
+  </nav>
+
+  <section id="panel"><p class="muted">Loading…</p></section>
+
+  <aside id="pending">
+    <h2>Pending changes</h2>
+    <ol id="queue"></ol>
+    <p id="queueEmpty" class="muted">Nothing queued. Changes you make in the tabs line up here; nothing is written until you press Apply.</p>
+    <p class="muted small qhelp">Each change shows what it will do. Written top to bottom: a change that needs another one first
+      (a job at 30 before an advanced job, say) moves below it by itself. A requirement the game checks can be bypassed
+      change by change; the server never checks it again.</p>
+    <button id="bypassAll" class="bypass hidden">Bypass every requirement shown</button>
+    <div class="actions">
+      <button id="clearBtn" class="ghost">Clear</button>
+      <button id="applyBtn" class="primary" disabled>Apply</button>
+    </div>
+    <h3>Overall</h3>
+    <div id="preview" class="preview muted">—</div>
+  </aside>
+</main>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <p id="modalText"></p>
+    <div class="actions">
+      <button id="modalNo" class="ghost">Cancel</button>
+      <button id="modalYes" class="primary">OK</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

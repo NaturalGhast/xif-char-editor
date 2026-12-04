@@ -1,0 +1,17 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Builds (share the zip as a GitHub Release, not in the repo)
+build/
+dist/
+*.zip
+
+# Test database copies and character backups: they hold your world's accounts and characters
+_testdb/
+backups/
+
+# Local tool and log files
+.claude/
+*.log
