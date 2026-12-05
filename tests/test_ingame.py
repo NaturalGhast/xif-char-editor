@@ -84,7 +84,7 @@ class ServerModuleTests(unittest.TestCase):
         return said
 
     def test_owner_on_a_private_world(self):
-        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.3|private"])
+        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.4|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
         self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18",
                                 "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
@@ -141,6 +141,7 @@ class ServerModuleTests(unittest.TestCase):
         self.assertEqual(self.run_cmd("cap 55", player=p)[0], "xifedit:done|Level cap 50 -> 55 (Limit Break quests done: 1).")
         said = self.run_cmd("cap 65", player=p)       # needs a job at 60; the highest is 50
         self.assertTrue(said[0].startswith("xifedit:error|Breaking the limit to 65 needs a job at level 60"))
+        self.assertEqual(said[1], "xifedit:more|instead: the cap follows it.")        # the game shows 150 characters of a line
         self.assertEqual(p.cap, 55)
         self.assertTrue(self.run_cmd("cap 52", player=p)[0].startswith("xifedit:error|The level cap can be 50, 55"))
 
@@ -163,13 +164,20 @@ class ServerModuleTests(unittest.TestCase):
         for coop, guest in (("return { hosting = true, world = 'w' }", False), (self.PRIVATE, True), (None, False)):
             p = self.lua.eval(f"make_player({'true' if guest else 'false'})")
             said = self.run_cmd("gil 1", coop=coop, player=p)
-            self.assertEqual(len(said), 1)
             self.assertTrue(said[0].startswith("xifedit:refused|"))
+            self.assertTrue(all(s.startswith("xifedit:more|") for s in said[1:]))
             self.assertEqual(p.gil, 12345)
+
+    def test_long_answers_are_split_between_words(self):
+        said = self.run_cmd("state", coop="return { hosting = true, world = 'w' }")
+        self.assertTrue(all(len(s) <= 140 for s in said), said)
+        self.assertTrue(said[1].startswith("xifedit:more|") and len(said) == 2)
+        whole = said[0].split("|", 2)[2] + " " + said[1][len("xifedit:more|"):]
+        self.assertEqual(whole, "This world is open to co-op visitors: the character editor works only while it is private "
+                                "(turn hosting off on the launcher's CO-OP page, then PLAY again).")
 
     def test_hosting_world_refuses(self):
         said = self.run_cmd("state", coop="return { hosting = true, world = 'w' }")
-        self.assertEqual(len(said), 1)
         self.assertTrue(said[0].startswith("xifedit:refused|hosting|"))
 
     def test_not_an_xifo_world_refuses(self):
@@ -242,6 +250,25 @@ class AddonTests(unittest.TestCase):
                     'xiloader.exe --server 127.0.0.1.example.com', 'xiloader.exe --user a --pass b', 'pol.exe', None):
             sent, typed = self.open_window(self.load_addon(cmd))
             self.assertEqual((sent, typed), ([], []), cmd)
+
+    def test_split_answer_is_joined_in_the_window(self):
+        lua = self.load_addon('xiloader.exe --server 127.0.0.1')
+        lua.execute("""
+            drawn = {}
+            local imgui = package.loaded['imgui']
+            setmetatable(imgui, { __index = function(t, k)
+                return function(a, b) if k == 'Begin' then return true end
+                    if k:match('^Text') then drawn[#drawn + 1] = type(a) == 'string' and a or b end return false end
+            end })
+            for _, m in ipairs({ 'xifedit:hello|0.4|private', 'xifedit:char|A|BLM|5|-|0|10|50', 'xifedit:jobs|BLM=5',
+                                 'xifedit:rules|75|50,55|999999999', 'xifedit:error|Breaking the limit needs',
+                                 'xifedit:more|a job first.', 'xifedit:end|state' }) do
+                fire('text_in', { message = m })
+            end
+            fire('command', { command = '/xifedit' })
+            fire('d3d_present')
+        """)
+        self.assertIn("Breaking the limit needs a job first.", list(lua.globals().drawn.values()))
 
     def test_answers_from_a_remote_game_are_ignored_but_hidden(self):
         lua = self.load_addon('xiloader.exe --server 10.0.0.5')

@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.2';
+addon.version = '0.3';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -38,6 +38,7 @@ local S = {
     edit = { gil = { 0 }, level = { 1 } },
     confirm = nil,        -- an edit waiting for "Yes": { action = 'gil 5000', text = 'Set gil to 5,000?' }
     busy = false,         -- a question is out
+    continues = nil,      -- what a "more|" line adds to: 'result' or 'refused' (the server splits long answers)
     sentAt = nil,         -- when the last question went out (its answer lines are hidden from the chat log)
     typedFallback = nil,  -- when to type the question instead, if the add-on channel gave no answer
 };
@@ -115,6 +116,12 @@ end
 local function onLine(payload)
     S.typedFallback = nil;
     local kind, rest = payload:match('^(%a+)|?(.*)$');
+    if kind == 'more' then
+        if S.continues == 'result' and S.result then S.result.text = S.result.text .. ' ' .. rest;
+        elseif S.continues == 'refused' and S.refused then S.refused = S.refused .. ' ' .. rest; end
+        return;
+    end
+    S.continues = nil;
     if kind == 'hello' then
         local version, private = rest:match('^([^|]*)|(%a+)$');
         S.server, S.refused = { version = version }, nil;
@@ -123,6 +130,7 @@ local function onLine(payload)
     elseif kind == 'refused' then
         local _, why = rest:match('^([^|]*)|(.*)$');
         S.refused, S.server, S.char = why or rest, nil, nil;
+        S.continues = 'refused';
         S.status, S.busy = 'The server refused.', false;
     elseif kind == 'char' then
         local name, main, mlvl, sub, slvl, gil, cap = rest:match('^([^|]+)|([^|]+)|(%d+)|([^|]+)|(%d+)|(%d+)|(%d+)$');
@@ -142,6 +150,7 @@ local function onLine(payload)
         end
     elseif kind == 'done' or kind == 'error' then
         S.result = { ok = kind == 'done', text = rest };
+        S.continues = 'result';
     elseif kind == 'end' then
         S.status, S.busy = 'Up to date.', false;
     elseif kind == 'unknown' then

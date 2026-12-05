@@ -20,15 +20,33 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.3'
+local VERSION = '0.4'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
 local JOBS = { 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
                'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'GEO', 'RUN' }
 
+-- The game shows only the first 150 characters of a chat line: a longer answer goes on in "more|" lines, split
+-- between words, and the add-on joins them up again.
+local LINE_MAX = 140
 local function line(player, text)
-    player:printToPlayer(PREFIX .. text, xi.msg.channel.SYSTEM_3)
+    local lead = ''
+    repeat
+        local room = LINE_MAX - #PREFIX - #lead
+        local part, rest = text, ''
+        if #text > room then
+            local cut = text:sub(1, room + 1):match('^.*() ')   -- the last space that fits
+            if cut == nil or cut <= 1 then
+                cut = room + 1
+            end
+
+            part, rest = text:sub(1, cut - 1), (text:sub(cut):gsub('^ ', ''))
+        end
+
+        player:printToPlayer(PREFIX .. lead .. part, xi.msg.channel.SYSTEM_3)
+        text, lead = rest, 'more|'
+    until text == ''
 end
 
 -- The launcher's word on this world, read again at every command (it rewrites the file at every PLAY):
