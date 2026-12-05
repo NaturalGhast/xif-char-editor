@@ -1,5 +1,5 @@
 -----------------------------------
--- XI Forever Character Editor, in-game (server half), by NaturalGhast. Phase 1: gil, the current job's level and the level cap.
+-- XI Forever Character Editor, in-game (server half), by NaturalGhast. Phase 2: gil, levels, the cap, and items.
 --
 -- The add-on (ingame/addon/xifedit) sends "!xifedit <action>" over the add-on channel (or as a typed line) and reads
 -- the "xifedit:" lines this module answers with; it keeps them out of the chat log.
@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.4'
+local VERSION = '0.5'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -234,7 +234,123 @@ local function lowerCap(player, target)
     player:setLevelCap(target)
 end
 
+-- ---------------------------------------------------------------------------------------------- items
+-- The server's Lua can't see an item's stack size, so it comes from the world's own item table (sql/item_basic.sql,
+-- read once): id -> { name, type, stack, flags } (type and flags as the file writes them: '@USABLE_TYPE', '@FLAG_EX | ...').
+local paths = { items = 'sql/item_basic.sql' }
+local itemTable = nil
+
+local function loadItems()
+    if itemTable then
+        return itemTable
+    end
+
+    local f = io.open(paths.items, 'r')
+    if not f then
+        return nil
+    end
+
+    local t = {}
+    for row in f:lines() do
+        local id, name, typ, stack, flags = row:match("^INSERT INTO `item_basic` VALUES %((%d+),%d+,'([^']*)','[^']*','[^']*',([@%w_]+),(%d+),([^,]*),")
+        if id then
+            t[tonumber(id)] = { name = name:gsub('_', ' '), type = typ, stack = tonumber(stack), flags = flags }
+        end
+    end
+
+    f:close()
+    itemTable = t
+    return t
+end
+
+local function hasFlag(item, flag)
+    return (item.flags .. ' '):find('@' .. flag .. '[^%w_]') ~= nil
+end
+
+local function itemLevel(id)
+    local ok, level = pcall(function()
+        local item = GetItemByID(id)
+        return item and item:getReqLvl() or 0
+    end)
+    return ok and tonumber(level) or 0
+end
+
 local edits = {}
+
+-- "give <id> <quantity>": into the inventory, a stack at a time. As the desktop editor: no gil or other currency
+-- (gil has its own box), no linkshells (made in the game), no gear above the world's level cap, one of a Rare item.
+function edits.give(player, id, qty)
+    id, qty = tonumber(id), tonumber(qty or 1)
+    if id == nil or id ~= math.floor(id) or id < 1 or id > 65535 then
+        return nil, 'Pick an item first.'
+    end
+
+    if qty == nil or qty ~= math.floor(qty) or qty < 1 then
+        return nil, 'Give at least one.'
+    end
+
+    local items = loadItems()
+    if items == nil then
+        return nil, 'The server could not read its item list (' .. paths.items .. ').'
+    end
+
+    local item = items[id]
+    if item == nil then
+        return nil, 'Item ' .. id .. " is not in this world's item list."
+    end
+
+    local name = item.name
+    if id == 65535 or item.type == '@CURRENCY_TYPE' then
+        return nil, name .. ' is currency: use the gil box.'
+    end
+
+    if item.type == '@LINKSHELL_TYPE' or hasFlag(item, 'FLAG_LINKSHELL') or (id >= 513 and id <= 515) then
+        return nil, 'Linkshells are made in the game.'
+    end
+
+    local level = itemLevel(id)
+    if level > maxLevel() then
+        return nil, name .. ' is level ' .. level .. " gear, above this world's level cap (" .. maxLevel() .. ').'
+    end
+
+    if hasFlag(item, 'FLAG_RARE') and (qty > 1 or player:hasItem(id)) then
+        return nil, name .. ' is Rare: a character can hold only one' ..
+            (player:hasItem(id) and ', and you already have one.' or '.')
+    end
+
+    local stack = math.max(1, item.stack or 1)
+    local stacks, free = math.ceil(qty / stack), player:getFreeSlotsCount()
+    if stacks > free then
+        return nil, string.format('Not enough room in the inventory: %d %s needed, %d free.', stacks,
+            stacks == 1 and 'slot' or 'slots', free)
+    end
+
+    local given, left = 0, qty
+    while left > 0 do
+        local put = math.min(stack, left)
+        if not player:addItem({ id = id, quantity = put }) then
+            break
+        end
+
+        given, left = given + put, left - put
+    end
+
+    if given == 0 then
+        return nil, 'The server would not add ' .. name .. ' to the inventory.'
+    end
+
+    local said = string.format('%d x %s put in the inventory.', given, name)
+    if given < qty then
+        said = said .. ' The server stopped at ' .. given .. ' of ' .. qty .. '.'
+    end
+
+    if hasFlag(item, 'FLAG_EX') then
+        said = said .. " It is Ex: it can't be traded away again."
+    end
+
+    return said
+end
+
 
 function edits.gil(player, amount)
     amount = tonumber(amount)
@@ -366,7 +482,7 @@ command.onTrigger = function(player, a, b, c)
     elseif action == 'state' then
         sendState(player)
     elseif edits[action] then
-        local ok, did, err = pcall(edits[action], player, words[2])
+        local ok, did, err = pcall(edits[action], player, words[2], words[3])
         if not ok then
             line(player, 'error|Something went wrong on the server; nothing more was changed.')
             print('[xifedit] ' .. tostring(did))
@@ -389,5 +505,6 @@ m.refusal = refusal
 m.worldIsPrivate = worldIsPrivate
 m.command = command
 m.edits = edits
+m.paths = paths
 
 return m

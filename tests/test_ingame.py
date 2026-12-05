@@ -5,6 +5,7 @@ server stood in for. Above all: nothing works anywhere but on the player's own w
     .venv\\Scripts\\python.exe -m unittest tests.test_ingame
 """
 import os
+import tempfile
 import unittest
 
 try:
@@ -20,6 +21,17 @@ ADDON = os.path.join(ROOT, "ingame", "addon", "xifedit", "xifedit.lua")
 def _read(path):
     with open(path, encoding="utf-8") as handle:
         return handle.read()
+
+
+# a few rows of a world's sql/item_basic.sql, as the file writes them
+ITEM_SQL = """INSERT INTO `item_basic` VALUES (513,0,'linkshell','linkshell','x',@LINKSHELL_TYPE,1,@FLAG_NOAUCTION | @FLAG_LINKSHELL | @FLAG_EX,@NONE,0);
+INSERT INTO `item_basic` VALUES (4096,0,'fire_crystal','fire_crystal','x',@USABLE_TYPE,12,@FLAG_MYSTERY_BOX | @FLAG_CANUSE,@CRYSTALS,15);
+INSERT INTO `item_basic` VALUES (4112,0,'potion','potion','x',@USABLE_TYPE,12,@FLAG_CANUSE,@MEDICINES,30);
+INSERT INTO `item_basic` VALUES (9091,0,'broken_lu_shangs_fishing_rod_+1','b._lu._rod_+1','x',@GENERAL_TYPE,1,@FLAG_NOSALE | @FLAG_EX | @FLAG_RARE,@NONE,0);
+INSERT INTO `item_basic` VALUES (12345,0,'big_helm','big_helm','x',@ARMOR_TYPE,1,@FLAG_CANEQUIP,@HEAD,1);
+INSERT INTO `item_basic` VALUES (13000,0,'not_rare','not_rare','x',@GENERAL_TYPE,1,@FLAG_NO_RARE_CHECK,@NONE,1);
+INSERT INTO `item_basic` VALUES (65535,0,'gil','gil','x',@CURRENCY_TYPE,0,0,@NONE,0);
+"""
 
 
 @unittest.skipIf(lupa is None, "lupa is not installed")
@@ -45,7 +57,7 @@ class ServerModuleTests(unittest.TestCase):
                 if path ~= 'modules/custom/lua/coop_config.lua' or coop_file == nil then return nil end
                 return load(coop_file)
             end
-            function make_player(guest)
+            function make_player(guest)  -- (a player as the module sees one)
                 local p = { said = {}, guest = guest, gil = 12345, cap = 50, main = 4, levels = { [4] = 37, [5] = 18 },
                             quests = {}, effects = {}, engaged = false }
                 function p:printToPlayer(text) self.said[#self.said + 1] = text end
@@ -67,10 +79,28 @@ class ServerModuleTests(unittest.TestCase):
                 function p:hasCompletedQuest(log, id) return self.quests[log .. ':' .. id] == true end
                 function p:hasStatusEffect(id) return self.effects[id] == true end
                 function p:isEngaged() return self.engaged end
+                p.bag, p.free = {}, 30
+                function p:hasItem(id) return (self.bag[id] or 0) > 0 end
+                function p:getFreeSlotsCount() return self.free end
+                function p:addItem(t)
+                    if self.free < 1 then return false end
+                    self.free = self.free - 1
+                    self.bag[t.id] = (self.bag[t.id] or 0) + t.quantity
+                    self.stacks = (self.stacks or 0) + 1
+                    return true
+                end
                 return p
             end
+            GetItemByID = function(id) return { getReqLvl = function() return id == 12345 and 99 or 0 end } end
         """)
-        self.lua.execute(_read(SERVER))
+        self.module = self.lua.execute(_read(SERVER))
+        self.items = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False, encoding="utf-8")
+        self.items.write(ITEM_SQL)
+        self.items.close()
+        self.module.paths["items"] = self.items.name
+
+    def tearDown(self):
+        os.remove(self.items.name)
 
     PRIVATE = "return { hosting = false, world = 'w' }"
 
@@ -84,7 +114,7 @@ class ServerModuleTests(unittest.TestCase):
         return said
 
     def test_owner_on_a_private_world(self):
-        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.4|private"])
+        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.5|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
         self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18",
                                 "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
@@ -159,6 +189,45 @@ class ServerModuleTests(unittest.TestCase):
         said = self.run_cmd("cap 55", player=p)
         self.assertTrue(said[0].startswith("xifedit:error|RDM is level 58, above 55"))
         self.assertEqual(p.cap, 60)
+
+    def test_give_tops_up_a_stack_at_a_time(self):
+        p = self.player()
+        said = self.run_cmd("give 4096 30", player=p)
+        self.assertEqual(said[0], "xifedit:done|30 x fire crystal put in the inventory.")
+        self.assertEqual((p.bag[4096], p.stacks, p.free), (30, 3, 27))
+
+    def test_give_needs_room(self):
+        p = self.player()
+        p.free = 2
+        said = self.run_cmd("give 4112 25", player=p)
+        self.assertEqual(said[0], "xifedit:error|Not enough room in the inventory: 3 slots needed, 2 free.")
+        self.assertIsNone(p.bag[4112])
+
+    def test_give_rare_only_one(self):
+        p = self.player()
+        self.assertTrue(self.run_cmd("give 9091 2", player=p)[0].startswith("xifedit:error|broken lu shangs fishing rod +1 is Rare"))
+        said = self.run_cmd("give 9091 1", player=p)
+        self.assertEqual(said[0], "xifedit:done|1 x broken lu shangs fishing rod +1 put in the inventory. "
+                                  "It is Ex: it can't be traded away again.")
+        self.assertIn("you already have one", self.run_cmd("give 9091 1", player=p)[0])
+        self.assertEqual(p.bag[9091], 1)
+        self.run_cmd("give 13000 2", player=p)                    # NO_RARE_CHECK is not RARE
+        self.assertEqual(p.bag[13000], 2)
+
+    def test_give_refusals(self):
+        p = self.player()
+        for cmd, why in (("give 65535 5", "is currency"), ("give 513 1", "Linkshells are made in the game"),
+                         ("give 12345 1", "level 99 gear, above this world's level cap (75)"),
+                         ("give 999 1", "not in this world's item list"), ("give 4096 0", "Give at least one"),
+                         ("give x 1", "Pick an item first"), ("give", "Pick an item first")):
+            said = self.run_cmd(cmd, player=p)
+            self.assertTrue(said[0].startswith("xifedit:error|") and why in said[0], (cmd, said[0]))
+        self.assertEqual(p.free, 30)
+
+    def test_give_without_the_item_list(self):
+        self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
+        said = self.run_cmd("give 4096 1")
+        self.assertTrue(said[0].startswith("xifedit:error|The server could not read its item list"), said[0])
 
     def test_edits_refused_like_everything_else(self):
         for coop, guest in (("return { hosting = true, world = 'w' }", False), (self.PRIVATE, True), (None, False)):
@@ -269,6 +338,36 @@ class AddonTests(unittest.TestCase):
             fire('d3d_present')
         """)
         self.assertIn("Breaking the limit needs a job first.", list(lua.globals().drawn.values()))
+
+    def test_give_an_item_from_the_window(self):
+        """Type a name, pick the result, Give, Yes: the server is asked for exactly that item and quantity."""
+        lua = self.load_addon('xiloader.exe --server 127.0.0.1')
+        lua.execute("""
+            local items = { [4096] = { Name = { 'Fire Crystal' }, StackSize = 12, Flags = 0 },
+                            [4112] = { Name = { 'Potion' }, StackSize = 12, Flags = 0 } }
+            AshitaCore.GetResourceManager = function() return { GetItemById = function(self, id) return items[id] end } end
+            click = {}                                    -- the buttons to press this frame (by label start)
+            setmetatable(package.loaded['imgui'], { __index = function(t, k)
+                return function(a, b)
+                    if k == 'Begin' or k == 'BeginChild' then return true end
+                    if k == 'InputText' then b[1] = 'fire' return true end
+                    if k == 'Selectable' then return a:find('^Fire Crystal') ~= nil end
+                    if k == 'Button' then for _, c in ipairs(click) do if a:find('^' .. c) then return true end end end
+                    return false
+                end
+            end })
+            for _, m in ipairs({ 'xifedit:hello|0.5|private', 'xifedit:char|A|BLM|5|-|0|10|50', 'xifedit:jobs|BLM=5',
+                                 'xifedit:rules|75|50,55|999999999', 'xifedit:end|state' }) do
+                fire('text_in', { message = m })
+            end
+            fire('command', { command = '/xifedit' })
+            for i = 1, 20 do fire('d3d_present') end   -- the item list is read over a few frames
+            click = { 'A stack', 'Give' }
+            fire('d3d_present')
+            click = { 'Yes' }
+            fire('d3d_present')
+        """)
+        self.assertEqual(list(lua.globals().sent.values())[-1], "!xifedit give 4096 12")
 
     def test_answers_from_a_remote_game_are_ignored_but_hidden(self):
         lua = self.load_addon('xiloader.exe --server 10.0.0.5')

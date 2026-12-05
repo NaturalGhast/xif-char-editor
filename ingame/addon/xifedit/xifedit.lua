@@ -1,5 +1,5 @@
 --[[
-XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 1: gil, the current job's level and the level cap.
+XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 2: gil, levels, the cap, and items.
 
 ONLY FOR YOUR OWN XI: FOREVER OFFLINE WORLD, PLAYED ON THIS PC. The add-on reads the address the game was started
 for (xiloader's --server) and does nothing at all, not even a hello to the server, unless it is this PC
@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.3';
+addon.version = '0.4';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -38,6 +38,9 @@ local S = {
     edit = { gil = { 0 }, level = { 1 } },
     confirm = nil,        -- an edit waiting for "Yes": { action = 'gil 5000', text = 'Set gil to 5,000?' }
     busy = false,         -- a question is out
+    find = { '' },        -- the item search box
+    picked = nil,         -- the item picked from the results: { id, name, stack, rare, ex }
+    qty = { 1 },
     continues = nil,      -- what a "more|" line adds to: 'result' or 'refused' (the server splits long answers)
     sentAt = nil,         -- when the last question went out (its answer lines are hidden from the chat log)
     typedFallback = nil,  -- when to type the question instead, if the add-on channel gave no answer
@@ -168,6 +171,48 @@ local function comma(n)
     end
 end
 
+-------------------------------------------------------------------------------- items
+-- Names, stack sizes and Rare / Ex come from the game's own item data on this PC (Ashita's resource manager), read
+-- once, a slice per frame. The server checks again from its own item list before it gives anything.
+local FLAG_EX, FLAG_RARE = 0x4000, 0x8000;
+local index = { list = {}, next = 1, done = false };
+
+local function indexSome(n)
+    if index.done then return; end
+    local okR, rm = pcall(function() return AshitaCore:GetResourceManager(); end);
+    if not okR or rm == nil then index.done = true; return; end
+    local last = math.min(index.next + n - 1, 65534);
+    for id = index.next, last do
+        local ok, it = pcall(rm.GetItemById, rm, id);
+        if ok and it ~= nil then
+            local name = it.Name and it.Name[1];
+            if type(name) == 'string' and #name > 1 and name ~= '.' then
+                index.list[#index.list + 1] = { id = id, name = name, lower = name:lower(),
+                    stack = math.max(1, tonumber(it.StackSize) or 1), flags = tonumber(it.Flags) or 0 };
+            end
+        end
+    end
+    index.next = last + 1;
+    index.done = index.next > 65534;
+end
+
+local function search(text, most)
+    local found, words = {}, {};
+    for w in text:lower():gmatch('%S+') do words[#words + 1] = w; end
+    if #words == 0 then return found; end
+    for _, it in ipairs(index.list) do
+        local all = true;
+        for _, w in ipairs(words) do
+            if not it.lower:find(w, 1, true) then all = false; break; end
+        end
+        if all then
+            found[#found + 1] = it;
+            if #found >= most then break; end
+        end
+    end
+    return found;
+end
+
 -- the edits: each asks "Yes / No" first, then goes to the server, which checks it again and answers done or error
 local function propose(action, text)
     S.confirm = { action = action, text = text };
@@ -226,6 +271,54 @@ local function drawEdits()
         end
     end
     imgui.TextDisabled('Only the job you are on can change level here.');
+
+    -- items
+    imgui.Separator();
+    imgui.Text('Give an item');
+    imgui.PushItemWidth(300);
+    imgui.InputText('##xifedit_find', S.find, 48);
+    imgui.PopItemWidth();
+    if #S.find[1] >= 2 then
+        if not index.done then
+            indexSome(4000);
+            imgui.TextDisabled(string.format('Reading the item list... %d%%', math.floor(index.next * 100 / 65534)));
+        end
+        local found = search(S.find[1], 40);
+        if imgui.BeginChild('##xifedit_found', { 420, 150 }, true) then
+            for _, it in ipairs(found) do
+                local tags = (bit.band(it.flags, FLAG_RARE) ~= 0 and '  Rare' or '') .. (bit.band(it.flags, FLAG_EX) ~= 0 and '  Ex' or '');
+                local label = string.format('%s  (x%d)%s##xifedit_it%d', it.name, it.stack, tags, it.id);
+                if imgui.Selectable(label, S.picked ~= nil and S.picked.id == it.id) then
+                    S.picked = { id = it.id, name = it.name, stack = it.stack,
+                                 rare = bit.band(it.flags, FLAG_RARE) ~= 0, ex = bit.band(it.flags, FLAG_EX) ~= 0 };
+                    S.qty[1] = 1;
+                end
+            end
+            if #found == 0 and index.done then imgui.TextDisabled('No item by that name.'); end
+        end
+        imgui.EndChild();
+    end
+    if S.picked then
+        local it = S.picked;
+        imgui.Text(it.name .. (it.rare and '  (Rare: one at most)' or '') .. (it.ex and '  (Ex)' or ''));
+        imgui.PushItemWidth(120);
+        imgui.InputInt('##xifedit_qty', S.qty, 1, it.stack);
+        imgui.PopItemWidth();
+        if S.qty[1] < 1 then S.qty[1] = 1; end
+        if it.rare then S.qty[1] = 1; end
+        if not it.rare and it.stack > 1 then
+            imgui.SameLine();
+            if imgui.Button('A stack (' .. it.stack .. ')') then S.qty[1] = it.stack; end
+        end
+        imgui.SameLine();
+        if imgui.Button('Give') then
+            local q = S.qty[1];
+            local stacks = math.ceil(q / it.stack);
+            propose(string.format('give %d %d', it.id, q), string.format('Put %d x %s in the inventory%s?%s', q, it.name,
+                stacks > 1 and string.format(' (%d slots)', stacks) or '',
+                it.ex and " It is Ex: it can't be traded away again." or ''));
+        end
+    end
 end
 
 local function draw()
