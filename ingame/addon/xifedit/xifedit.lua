@@ -572,10 +572,65 @@ local function avail()
 end
 
 local CHILD_BORDERS = rawget(_G, 'ImGuiChildFlags_Borders') or rawget(_G, 'ImGuiChildFlags_Border') or 1;
+local CHILD_FIT = rawget(_G, 'ImGuiChildFlags_AutoResizeY');    -- a child as tall as what is in it (newer ImGui)
 
--- a child region; EndChild always runs
-local function region(id, w, h, border, fn)
-    local shown = imgui.BeginChild(id, { w, h }, border and CHILD_BORDERS or 0);
+-- Sizes from the font the game draws with (it is bigger than ImGui's own, and the player may scale it):
+-- nothing below is a fixed pixel width that text has to fit into.
+local PAD_X, GAP = 9, 8                                          -- FramePadding x and ItemSpacing x, as pushed
+
+local function textW(s)
+    s = tostring(s or ''):gsub('##.*$', '');
+    local ok, a = pcall(imgui.CalcTextSize, s);
+    if ok then
+        if type(a) == 'table' then a = a[1] or a.x; end
+        if tonumber(a) then return tonumber(a); end
+    end
+    return #s * 8;
+end
+
+local function frameH()
+    local ok, h = pcall(imgui.GetFrameHeight);
+    return ok and tonumber(h) or 26;
+end
+
+local function buttonW(label)
+    return textW(label) + 2 * PAD_X;
+end
+
+local function checkboxW(label)
+    return frameH() + 4 + textW(label);
+end
+
+local function cursorX()
+    local ok, x = pcall(imgui.GetCursorPosX);
+    return ok and tonumber(x) or 0;
+end
+
+-- Puts the next thing on this line if it fits, else on the next: call it with the thing's width before drawing it.
+local row = { w = 0, used = 0 };
+local function flowStart()
+    row.w, row.used = avail(), 0;
+end
+
+local function flow(width)
+    if row.used > 0 and row.used + GAP + width <= row.w then
+        imgui.SameLine();
+        row.used = row.used + GAP + width;
+    else
+        row.used = width;
+    end
+end
+
+-- the next thing at the right edge of the line (width: its width), on the same line
+local function atRight(x0, w, width)
+    imgui.SameLine(math.max(cursorX(), x0 + w - width));
+end
+
+-- a child region; EndChild always runs. h = 0 with fit: as tall as its contents.
+local function region(id, w, h, border, fn, fit)
+    local flags = border and CHILD_BORDERS or 0;
+    if fit and CHILD_FIT then flags = bit.bor(flags, CHILD_FIT); h = 0; end
+    local shown = imgui.BeginChild(id, { w, h }, flags);
     local ok, err = true, nil;
     if shown then ok, err = pcall(fn); end
     imgui.EndChild();
@@ -648,10 +703,11 @@ local function subheading(s)     -- the app's h3: small capitals, muted
     txt(s:upper(), C.muted);
 end
 
--- a card: the app's .card, a framed box a shade lighter than the panel
-local function card(id, h, fn)
+-- a card: the app's .card, a framed box a shade lighter than the panel, as tall as what is in it
+-- (lines: how many lines of controls to make room for where this ImGui can't size it by itself)
+local function card(id, lines, fn)
     styled({ { 'ImGuiCol_ChildBg', C.panel2 } }, {}, function()
-        region(id, 0, h, true, fn);
+        region(id, 0, lines * (frameH() + 7) + 24, true, fn, true);
     end);
 end
 
@@ -675,13 +731,14 @@ local function jobsTab()
     local c, r = S.char, S.rules;
     heading('Jobs');
     local capOp = queued('cap');
-    card('##xifedit_capcard', 112, function()
+    card('##xifedit_capcard', 4, function()
+        flowStart();
+        flow(textW('Level cap ' .. c.cap) + GAP);
         txt('Level cap');
         same();
         txt(tostring(c.cap), C.accent);
-        same(); txt('   ');
         for _, step in ipairs(r.caps) do
-            same();
+            flow(buttonW(tostring(step)));
             local kind = (capOp and capOp.value == step) and 'pend' or (step == c.cap and 'on' or nil);
             if button(tostring(step) .. '##xifedit_cap' .. step, kind) then
                 if step == c.cap then
@@ -783,65 +840,55 @@ end
 
 local function resultsPane(list, maxLevel)
     local shown = math.min(#list, SHOW_MOST);
-    txt(string.format('%s item%s', comma(#list), #list == 1 and '' or 's'), C.muted);
-    if #list > SHOW_MOST then
-        same(); txt(string.format('- showing the first %d; narrow it down with the filters', SHOW_MOST), C.muted);
-    end
+    wrapped(string.format('%s item%s%s', comma(#list), #list == 1 and '' or 's', #list > SHOW_MOST and
+        string.format(' - the first %d shown; narrow it down with the filters', SHOW_MOST) or ''), C.muted);
     if #list == 0 then
-        txt('Nothing matches. Try another category, or clear a filter.', C.muted);
+        wrapped('Nothing matches. Try another category, or clear a filter.', C.muted);
         return;
     end
-    local flags = bit.bor(rawget(_G, 'ImGuiTableFlags_RowBg') or 0, rawget(_G, 'ImGuiTableFlags_BordersInnerH') or 0,
-                          rawget(_G, 'ImGuiTableFlags_SizingFixedFit') or 0);
-    if imgui.BeginTable('##xifedit_items', 5, flags) then
-        local ok, err = pcall(function()
-            imgui.TableSetupColumn('ITEM', rawget(_G, 'ImGuiTableColumnFlags_WidthStretch') or 0);
-            imgui.TableSetupColumn('LV', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 34);
-            imgui.TableSetupColumn('JOBS', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 150);
-            imgui.TableSetupColumn('STACK', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 50);
-            imgui.TableSetupColumn('', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 110);
-            imgui.TableNextRow();
-            for _, h in ipairs({ 'Item', 'Lv', 'Jobs', 'Stack', '' }) do imgui.TableNextColumn(); subheading(h); end
-            for i = 1, shown do
-                local it = list[i];
-                local why = blocked(it, maxLevel);
-                imgui.TableNextRow();
-                imgui.TableNextColumn();
-                txt(it.name, why and C.muted or C.text);
-                if imgui.IsItemHovered() then
-                    local d = itemDescription(it.id);
-                    if d and d ~= '' then
-                        imgui.SetTooltip((it.name .. '\n\n' .. d):gsub('%%', '%%%%'));
-                    end
-                end
-                if it.rare then same(); tag('Rare'); end
-                if it.ex then same(); tag('Ex'); end
-                imgui.TableNextColumn(); txt(it.level > 0 and tostring(it.level) or '', C.muted);
-                imgui.TableNextColumn(); txt(jobsText(it.jobs), C.muted);
-                imgui.TableNextColumn(); txt(it.stack > 1 and tostring(it.stack) or '', C.muted);
-                imgui.TableNextColumn();
-                if why then
-                    txt(why, C.muted);
-                elseif button('Add##xifedit_add' .. it.id) then
-                    local q = it.rare and 1 or S.qty[1];
-                    local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d', it.id, q),
-                                 title = string.format('Give %d x %s -> Inventory', q, it.name) };
-                    if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
-                    if it.ex then op.note = 'Ex: it can\'t be traded away again.'; end
-                    if q > it.stack then op.note = string.format('%d stacks of %d.', math.ceil(q / it.stack), it.stack); end
-                    enqueue(op);
-                end
-            end
-        end);
-        imgui.EndTable();
-        if not ok then error(err, 0); end
+    imgui.Separator();
+    for i = 1, shown do
+        local it = list[i];
+        local why = blocked(it, maxLevel);
+        local x0, w = cursorX(), avail();
+        local right = why and textW(why) or buttonW('Add');
+        -- line 1: the name and its tags, and Add at the right
+        txt(it.name, why and C.muted or C.text);
+        if imgui.IsItemHovered() then
+            local d = itemDescription(it.id);
+            if d and d ~= '' then imgui.SetTooltip((it.name .. '\n\n' .. d):gsub('%%', '%%%%')); end
+        end
+        if it.rare then same(); tag('Rare'); end
+        if it.ex then same(); tag('Ex'); end
+        atRight(x0, w, right);
+        if why then
+            txt(why, C.muted);
+        elseif button('Add##xifedit_add' .. it.id) then
+            local q = it.rare and 1 or S.qty[1];
+            local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d', it.id, q),
+                         title = string.format('Give %d x %s -> Inventory', q, it.name) };
+            if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
+            if it.ex then op.note = "Ex: it can't be traded away again."; end
+            if q > it.stack then op.note = string.format('%d stacks of %d.', math.ceil(q / it.stack), it.stack); end
+            enqueue(op);
+        end
+        -- line 2: level, jobs, stack
+        local parts = {};
+        if it.level > 0 then parts[#parts + 1] = 'Lv ' .. it.level; end
+        local jobs = jobsText(it.jobs);
+        if jobs ~= '' then parts[#parts + 1] = jobs; end
+        if it.stack > 1 then parts[#parts + 1] = 'stack ' .. it.stack; end
+        if #parts > 0 then wrapped(table.concat(parts, '  -  '), C.muted); end
+        imgui.Separator();
     end
 end
 
 local function itemsTab()
     local c, r = S.char, S.rules;
     heading('Items & Gil');
-    card('##xifedit_gilcard', 50, function()
+    card('##xifedit_gilcard', 1, function()
+        flowStart();
+        flow(textW('Gil') + GAP + 190);
         txt('Gil'); same();
         imgui.PushItemWidth(190);
         if imgui.InputInt('##xifedit_gil', S.edit.gil, 1000, 100000) then
@@ -851,11 +898,12 @@ local function itemsTab()
             else enqueue({ key = 'gil', value = g, action = 'gil ' .. g, title = 'Gil -> ' .. comma(g) }); end
         end
         imgui.PopItemWidth();
-        same(); txt('0 - ' .. comma(r.gilMax), C.muted);
+        flow(textW('0 - ' .. comma(r.gilMax)));
+        txt('0 - ' .. comma(r.gilMax), C.muted);
     end);
 
     imgui.Spacing();
-    subheading('Give items');
+    subheading('Give items -> Inventory');
     local pct = buildCatalog();
     if pct < 100 then
         txt(string.format('Reading the item list... %d%%', pct), C.muted);
@@ -863,19 +911,25 @@ local function itemsTab()
     end
 
     local f = S.filter;
-    -- the filters: one row of what to look for, one of what to leave out
-    imgui.PushItemWidth(220);
+    -- the filters: each control goes on the line if it fits, else on the next
+    flowStart();
+    local findW = math.min(320, math.max(180, row.w * 0.45));
+    flow(findW);
+    imgui.PushItemWidth(findW);
     imgui.InputText('##xifedit_find', S.find, 48);
     imgui.PopItemWidth();
-    same(); txt('Qty'); same();
-    imgui.PushItemWidth(110);
+    flow(textW('Qty') + GAP + 120);
+    txt('Qty'); same();
+    imgui.PushItemWidth(120);
     imgui.InputInt('##xifedit_qty', S.qty, 1, 12);
     imgui.PopItemWidth();
     if S.qty[1] < 1 then S.qty[1] = 1; end
-    same(); txt('to Inventory', C.muted);
 
+    flowStart();
+    local comboW = textW('WAR') + frameH() + 2 * PAD_X + 10;
+    flow(textW('Job') + GAP + comboW);
     txt('Job'); same();
-    imgui.PushItemWidth(100);
+    imgui.PushItemWidth(comboW);
     if imgui.BeginCombo('##xifedit_job', f.job == 0 and 'Any' or JOB_ORDER[f.job]) then
         local ok, err = pcall(function()
             if imgui.Selectable('Any##xifedit_job0', f.job == 0) then f.job = 0; end
@@ -887,39 +941,43 @@ local function itemsTab()
         if not ok then error(err, 0); end
     end
     imgui.PopItemWidth();
-    same(); txt('Level up to'); same();
-    imgui.PushItemWidth(100);
+    local lvlW = textW('99') + 2 * frameH() + 2 * PAD_X + 16;
+    flow(textW('Up to level') + GAP + lvlW);
+    txt('Up to level'); same();
+    imgui.PushItemWidth(lvlW);
     imgui.InputInt('##xifedit_maxlvl', f.maxLvl, 1, 10);
     imgui.PopItemWidth();
     f.maxLvl[1] = math.max(0, math.min(99, f.maxLvl[1]));
-    same();
+    flow(buttonW('My job & level'));
     if button('My job & level') then
         for i, abbr in ipairs(JOB_ORDER) do
             if abbr == c.main then f.job = i; end
         end
         f.maxLvl[1] = c.mlvl;
     end
-    same();
+    flow(buttonW('Clear filters'));
     if button('Clear filters') then
         f.job, f.maxLvl[1], f.hideRare[1], f.hideEx[1], f.giveable[1] = 0, 0, false, false, true;
         S.find[1] = '';
     end
 
-    imgui.Checkbox('Hide Rare##xifedit_hr', f.hideRare); same();
-    imgui.Checkbox('Hide Ex##xifedit_hx', f.hideEx); same();
-    imgui.Checkbox('Only what can be given##xifedit_give', f.giveable); same();
-    txt('   Sort'); same();
+    flowStart();
+    flow(checkboxW('Hide Rare')); imgui.Checkbox('Hide Rare##xifedit_hr', f.hideRare);
+    flow(checkboxW('Hide Ex')); imgui.Checkbox('Hide Ex##xifedit_hx', f.hideEx);
+    flow(checkboxW('Only what can be given')); imgui.Checkbox('Only what can be given##xifedit_give', f.giveable);
+    flow(textW('Sort') + 2 * GAP + buttonW('Name') + buttonW('Level'));
+    txt('Sort'); same();
     if button('Name##xifedit_sortn', f.sort == 'name' and 'on' or nil) then f.sort = 'name'; end
     same();
     if button('Level##xifedit_sortl', f.sort == 'level' and 'on' or nil) then f.sort = 'level'; end
-    if f.maxLvl[1] == 0 then same(); txt('  (level 0 = any)', C.muted); end
 
     local list = filterItems({ cat = f.cat, group = f.group, text = S.find[1], job = f.job, maxLvl = f.maxLvl[1],
         hideRare = f.hideRare[1], hideEx = f.hideEx[1], giveable = f.giveable[1], sort = f.sort }, r.maxLevel);
 
-    local _, h = avail();
+    local w, h = avail();
     h = math.max(160, h);
-    region('##xifedit_cats', 250, h, true, categoriesPane);
+    local catW = math.min(math.max(textW('    Ammo & Misc: Fishing Gear  (999)') + 30, 200), w * 0.42);
+    region('##xifedit_cats', catW, h, true, categoriesPane);
     same();
     region('##xifedit_results', 0, h, true, function() resultsPane(list, r.maxLevel); end);
 end
@@ -928,21 +986,25 @@ local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }
 
 -------------------------------------------------------------------------------- the window
 local function header()
+    flowStart();
+    flow(textW('XI Forever Character Editor') * 1.2);
     fontScale(1.2);
     txt('XI Forever', C.accent); same(0); txt(' Character Editor');
     fontScale(1.0);
-    same(); txt('v' .. addon.version .. ' - by NaturalGhast', C.muted);
+    local v = 'v' .. addon.version .. ' - by NaturalGhast';
+    flow(textW(v)); txt(v, C.muted);
+    local function addPill(label, kind) flow(textW(label) + 16); pill(label, kind); end
     if S.isLocal then
-        same(); pill(S.refused and 'Refused' or (S.server and 'Your world on this PC' or (S.status or 'Not asked yet')),
-                     S.refused and 'bad' or (S.server and 'ok' or 'warn'));
+        addPill(S.refused and 'Refused' or (S.server and 'Your world on this PC' or (S.status or 'Not asked yet')),
+                S.refused and 'bad' or (S.server and 'ok' or 'warn'));
         if S.char then
-            same(); pill(string.format('%s  %s%d/%s%d  -  cap %d', S.char.name, S.char.main, S.char.mlvl,
+            addPill(string.format('%s  %s%d/%s%d  -  cap %d', S.char.name, S.char.main, S.char.mlvl,
                 S.char.sub ~= '-' and S.char.sub or '', S.char.slvl, S.char.cap));
         end
-        if S.busy then same(); pill('Asking the server...', 'warn');
-        elseif S.server then same(); if button('Refresh') then S.result = nil; ask('hello'); end end
+        if S.busy then addPill('Asking the server...', 'warn');
+        elseif S.server then flow(buttonW('Refresh')); if button('Refresh') then S.result = nil; ask('hello'); end end
     else
-        same(); pill('Not available here', 'bad');
+        addPill('Not available here', 'bad');
     end
 end
 
@@ -960,32 +1022,37 @@ end
 local function pending()
     heading('Pending changes');
     if #S.queue == 0 then
-        txt('Nothing yet. Changes you make wait here', C.muted);
-        txt('until you Apply them.', C.muted);
+        wrapped('Nothing yet. Changes you make wait here until you Apply them.', C.muted);
     end
     for i, op in ipairs(S.queue) do
-        local w = avail();
-        txt(i .. '.', C.muted); same(); txt(op.title);
+        local x0, w = cursorX(), avail();
+        local xW = S.applying and 0 or buttonW('x');
+        imgui.PushTextWrapPos(x0 + w - xW - GAP);
+        imgui.TextWrapped((i .. '. ' .. op.title):gsub('%%', '%%%%'));
+        imgui.PopTextWrapPos();
         if not S.applying then
-            same(math.max(60, w - 26));
+            atRight(x0, w, xW);
             if button('x##xifedit_unq' .. i, 'ghost') then table.remove(S.queue, i); break; end
         end
+        imgui.Indent(16);
         for _, line in ipairs(op.auto or {}) do
-            txt('   auto', C.auto); same(); wrapped('- ' .. line);
+            txt('auto', C.auto); same(); wrapped(line);
         end
-        if op.note then txt('   ', C.muted); same(); wrapped(op.note, C.muted); end
-        if op.ok == false and op.answer then txt('   ', C.muted); same(); wrapped(op.answer, C.bad); end
+        if op.note then wrapped(op.note, C.muted); end
+        if op.ok == false and op.answer then wrapped(op.answer, C.bad); end
+        imgui.Unindent(16);
     end
     imgui.Spacing();
     wrapped('Each change is sent top to bottom when you Apply. The server checks each one again; an error stops the ' ..
         'rest, so you can fix it or take it off.', C.muted);
     imgui.Spacing();
+    local x0, w = cursorX(), avail();
     if S.applying or #S.queue == 0 then disabledButton('Clear'); else if button('Clear', 'ghost') then S.queue = {}; end end
-    local w = avail();
-    same(math.max(80, w - 60));
-    if S.applying then disabledButton('Applying...');
-    elseif #S.queue == 0 or S.busy then disabledButton('Apply');
-    elseif button('Apply', 'primary') then apply(); end
+    local label = S.applying and 'Applying...' or 'Apply';
+    atRight(x0, w, buttonW(label));
+    if S.applying then disabledButton(label);
+    elseif #S.queue == 0 or S.busy then disabledButton(label);
+    elseif button(label, 'primary') then apply(); end
 
     if S.applied and #S.applied > 0 then
         imgui.Spacing();
@@ -998,12 +1065,14 @@ local function pending()
 end
 
 local function body()
-    local _, h = avail();
-    region('##xifedit_nav', 140, h, false, nav);
+    local total, h = avail();
+    local navW = buttonW('Items & Gil') + 24;
+    region('##xifedit_nav', navW, h, false, nav);
     same();
     local w = avail();
+    local pendW = math.min(420, math.max(260, total * 0.27));
     styled({ { 'ImGuiCol_ChildBg', C.panel } }, { { 'ImGuiStyleVar_WindowPadding', { 18, 16 } } }, function()
-        region('##xifedit_panel', math.max(300, w - 350), h, true, function()
+        region('##xifedit_panel', math.max(300, w - pendW - GAP), h, true, function()
             if not S.isLocal then
                 heading('Not available here');
                 wrapped(S.why, C.bad);
@@ -1030,7 +1099,7 @@ local function draw()
     if not S.open[1] then return; end
     uid = 0;
     imgui.SetNextWindowSize({ 1320, 800 }, ImGuiCond_FirstUseEver);
-    pcall(imgui.SetNextWindowSizeConstraints, { 1180, 600 }, { 4000, 3000 });
+    pcall(imgui.SetNextWindowSizeConstraints, { 820, 480 }, { 6000, 4000 });
     local n = push(WINDOW_COLORS, WINDOW_VARS);
     local shown = imgui.Begin('XI Forever Character Editor##xifedit', S.open, rawget(_G, 'ImGuiWindowFlags_NoCollapse') or 0);
     local ok, err = true, nil;

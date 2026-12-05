@@ -385,13 +385,13 @@ class AddonTests(unittest.TestCase):
         lua.execute("frame({ 'Add##xifedit_add4096' })")
         self.assertEqual(self.sent(lua)[-1], "!xifedit state")      # nothing sent yet: it waits in Pending changes
         lua.execute("frame()")
-        self.assertIn("Give 12 x Fire Crystal -> Inventory", list(lua.globals().drawn.values()))
+        self.assertIn("1. Give 12 x Fire Crystal -> Inventory", list(lua.globals().drawn.values()))
         lua.execute("frame({ 'Apply' })")
         self.assertEqual(self.sent(lua)[-1], "!xifedit give 4096 12")
         lua.execute("hear({ 'done|12 x fire crystal put in the inventory.' }); state(); frame()")
         drawn = list(lua.globals().drawn.values())
         self.assertIn("12 x fire crystal put in the inventory.", drawn)
-        self.assertNotIn("Give 12 x Fire Crystal -> Inventory", drawn)
+        self.assertNotIn("1. Give 12 x Fire Crystal -> Inventory", drawn)
 
     def test_apply_sends_top_to_bottom_and_an_error_stops_the_rest(self):
         lua = self.window()
@@ -411,7 +411,7 @@ class AddonTests(unittest.TestCase):
         lua.execute("frame()")
         drawn = list(lua.globals().drawn.values())
         self.assertIn("Gil goes from 0 to 999,999,999. (really)", drawn)
-        self.assertIn("BLM -> level 9", drawn)                       # still pending
+        self.assertIn("2. BLM -> level 9", drawn)                     # still pending
 
     def test_item_browser_categories_and_filters(self):
         root = tempfile.mkdtemp()
