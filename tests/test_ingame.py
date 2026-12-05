@@ -90,6 +90,9 @@ class ServerModuleTests(unittest.TestCase):
                        bastok = { ACHIEVING_TRUE_POWER = 85, BLADE_OF_DARKNESS = 73 },
                        sandoria = { A_KNIGHTS_TEST = 60, OLD_WOUNDS = 41 }, windurst = { I_CAN_HEAR_A_RAINBOW = 50 },
                        otherAreas = { ELDER_MEMORIES = 20, THE_OLD_LADY = 21 } } } }
+            xi.quest.id.jeuno.THE_GOBBIEBAG_PART_I = 20
+            xi.quest.id.jeuno.THE_GOBBIEBAG_PART_II = 21
+            xi.quest.id.jeuno.THE_GOBBIEBAG_PART_V = 24
             xi.keyItem = { JOB_GESTURE_PALADIN = 1744, JOB_GESTURE_SUMMONER = 1752, JOB_GESTURE_DARK_KNIGHT = 1745 }
             xi.title = { TRIED_AND_TESTED_KNIGHT = 209, RAINBOW_WEAVER = 300, DARK_SIDER = 210 }
             xi.magic = { spell = { CARBUNCLE = 296 } }
@@ -98,7 +101,7 @@ class ServerModuleTests(unittest.TestCase):
                                                JOURNEY_TO_BASTOK = 20 }, bastok = { THE_ZERUHN_REPORT = 0 } } }
             xi.keyItem.ARAGONEU_EF_INSIGNIA = 900
             xi.data = { fame = { rankPoints = { 0, 50, 125, 225, 325, 425, 488, 550, 613 } } }
-            xi.settings.map = { CRAFT_COMMON_CAP = 600, CRAFT_SPECIALIZATION_POINTS = 400 }
+            xi.settings.map = { CRAFT_COMMON_CAP = 600, CRAFT_SPECIALIZATION_POINTS = 400, MAX_MERIT_POINTS = 30 }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
             coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
@@ -198,6 +201,21 @@ class ServerModuleTests(unittest.TestCase):
                 end
                 function p:setMissionStatus(log, v) self.mstatus[log] = v end
                 function p:getMissionStatus(log) return self.mstatus[log] or 0 end
+                p.currency, p.merits, p.fameLevel, p.tele, p.attach, p.vars = {}, 0, 1, {}, {}, {}
+                function p:getCurrency(c) return self.currency[c] or 0 end
+                function p:setCurrency(c, n) self.currency[c] = n end
+                function p:getMeritCount() return self.merits end
+                function p:setMerits(n) self.merits = n end
+                function p:getFameLevel(a) return self.fameLevel end
+                function p:changeContainerSize(bag, delta) self.sizes[bag] = (self.sizes[bag] or 0) + delta end
+                function p:hasTeleport(t, b, set) return self.tele[t .. ':' .. b .. ':' .. (set or 0)] == true end
+                function p:addTeleport(t, b, set) self.tele[t .. ':' .. b .. ':' .. (set or 0)] = true end
+                function p:getTeleport(t) return 0 end
+                function p:hasAttachment(i) return self.attach[i] == true end
+                function p:unlockAttachment(i) self.attach[i] = true end
+                local plainVar = p.getCharVar
+                function p:getCharVar(name) if self.vars[name] then return self.vars[name] end return plainVar(self, name) end
+                function p:setCharVar(name, v) self.vars[name] = v end
                 p.skills, p.ranks, p.ws, p.spellCalls = {}, {}, {}, 0
                 local caps = { [4] = { [12] = 3, [36] = 3, [37] = 2 }, [5] = { [3] = 2, [36] = 2 } }   -- per level
                 function p:getMaxSkillLevel(level, job, id) return math.floor((caps[job] and caps[job][id] or 0) * level) end
@@ -558,6 +576,53 @@ class ServerModuleTests(unittest.TestCase):
                          "xifedit:done|Title 'Tried And Tested Knight' earned. Shown title set to 'Tried And Tested Knight'.")
         self.assertEqual(self.run_cmd("query titles", player=p), ["xifedit:ti|cur=209,209", "xifedit:end|query"])
         self.assertEqual(self.run_cmd("query kis", player=p), ["xifedit:kis|", "xifedit:end|query"])
+
+    def test_points_and_merits(self):
+        self.lua.execute("xi.settings.main.ENABLE_TOAU = 1")              # Aht Urhgan's points, locker, portals
+        p = self.player()
+        self.assertEqual(self.run_cmd("points imperial_standing 5000", player=p)[0], "xifedit:done|Imperial Standing 0 -> 5,000.")
+        self.assertEqual(p.currency["imperial_standing"], 5000)
+        self.assertTrue(self.run_cmd("points bayld 5", player=p)[0].startswith("xifedit:error|bayld isn't a point balance"))
+        self.assertTrue(self.run_cmd("points zeni_point 10000000", player=p)[0].startswith("xifedit:error|Points go from 0 to 9,999,999"))
+        self.assertTrue(self.run_cmd("merits 10", player=p)[0].startswith("xifedit:need|Merit points are earned at level 75"))
+        self.assertEqual(self.run_cmd("merits 10 force", player=p)[0], "xifedit:done|Unspent merit points 0 -> 10.")
+        self.assertTrue(self.run_cmd("merits 31", player=p)[0].startswith("xifedit:error|Unspent merit points go from 0 to 30"))
+
+    def test_gobbiebag_sack_and_locker(self):
+        self.lua.execute("xi.settings.main.ENABLE_TOAU = 1")              # Aht Urhgan's points, locker, portals
+        p = self.player()
+        p.sizes[0], p.sizes[5] = 30, 30
+        said = self.run_cmd("gobbiebag 2", player=p)
+        self.assertEqual(said[0], "xifedit:done|Gobbiebag: Parts I-II complete. Inventory 30 -> 40 slots. Mog Satchel 30 -> 40 slots.")
+        self.assertEqual((p.sizes[0], p.sizes[5]), (40, 40))
+        self.assertTrue(p.quests["3:20"] and p.quests["3:21"])
+        self.assertTrue(self.run_cmd("gobbiebag 5", player=p)[0].startswith("xifedit:need|Those Gobbiebag parts need Jeuno fame level 3"))
+        p.stored["0:38"] = self.lua.table_from({"id": 4096, "qty": 1})
+        self.assertIn("slot 38", self.run_cmd("gobbiebag 1", player=p)[0])
+        self.assertEqual(self.run_cmd("sack 30", player=p)[0], "xifedit:done|Mog Sack bought (30 slots; it costs 9,980 gil in the game, not charged here).")
+        self.assertTrue(self.run_cmd("sack 45", player=p)[0].startswith("xifedit:need|The Artisan Moogle grows"))
+        self.assertTrue(self.run_cmd("sack 33", player=p)[0].startswith("xifedit:error|The Mog Sack is not bought"))
+        said = self.run_cmd("locker lease max 1", player=p)
+        self.assertEqual(said[0], "xifedit:done|Mog Locker never opened -> leased for good. Mog Locker opened (30 slots). Mog Locker access: all areas.")
+        self.assertEqual((p.sizes[4], p.vars["mog-locker-access-type"]), (30, 1))
+
+    def test_warps_and_attachments_open_but_never_close_live(self):
+        self.lua.execute("xi.settings.main.ENABLE_TOAU = 1")              # Aht Urhgan's points, locker, portals
+        p = self.player()
+        said = self.run_cmd("homepoint 33 on", player=p)
+        self.assertTrue(said[0].startswith("xifedit:done|Home Point warp registered: "), said[0])
+        self.assertTrue(p.tele["9:1:1"])                                   # point 33: bit 1 of set 1
+        self.assertIn("Use the desktop app", self.joined(self.run_cmd("homepoint 33 off", player=p)))
+        self.assertTrue(self.run_cmd("guide all on", player=p)[0].startswith("xifedit:done|Survival Guides registered: all "))
+        self.assertEqual(self.run_cmd("outpost 0 on", player=p)[0], "xifedit:done|Outpost warp opened: Ronfaure.")
+        self.assertTrue(p.tele["0:5:0"])                                   # San d'Oria's outposts, region + 5
+        self.assertEqual(self.run_cmd("runic 1 on", player=p)[0], "xifedit:done|Runic portal attuned: Azouph Isle.")
+        self.assertTrue(self.run_cmd("attachment 8449 on", player=p)[0].startswith("xifedit:need|You aren't a Puppetmaster"))
+        self.assertEqual(self.run_cmd("attachment 8449 on force", player=p)[0], "xifedit:done|Automaton attachment unlocked: Strobe.")
+        said = self.run_cmd("query unlocks", player=p)
+        self.assertIn("xifedit:at|8449", said)
+        self.assertIn("xifedit:hp|33", said)
+        self.assertEqual(said[-1], "xifedit:end|query")
 
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
@@ -931,6 +996,27 @@ class AddonTests(unittest.TestCase):
         self.assertIn("2. Give Zeruhn Report", drawn)
         self.assertIn("3. Show the title Dark Sider", drawn)
         self.assertIn("Earned first.", drawn)
+
+    def test_points_and_unlocks_tab(self):
+        lua = self.window()
+        lua.execute("frame({ 'Points & unlocks' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query unlocks")
+        lua.execute("hear({ 'pt|sandoria_cp=100,bastok_cp=0', 'ft|merits=2,meritmax=30,inv=80,sat=80,sack=0,locker=0,"
+                    "lexp=0,lnow=500,lacc=0,gobbie=0,start=80,outposts=32,runic=0,pup=0', 'hp|0', 'sg|', 'at|', 'end|query' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("San d'Oria conquest points", drawn)
+        self.assertIn("This world starts every bag at 80 slots, so the parts change only the quest log.", drawn)
+        lua.execute("typed['##xifedit_merits'] = 5; frame(); typed = {}")
+        lua.execute("frame({ '> Home Points' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("   Southern San d'Oria #1", drawn)
+        lua.execute("frame({ 'Open##xifedit_ohomepoint99', 'Open all##xifedit_allguide' }); frame()")   # 99: no other id starts so
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("1. Unspent merit points -> 5", drawn)
+        self.assertIn("2. Open Bastok Mines #3", drawn)
+        self.assertIn("3. Open all survival guides", drawn)
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit merits 5")
 
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()

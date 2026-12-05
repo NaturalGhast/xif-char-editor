@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.8'
+local VERSION = '0.9'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -1948,6 +1948,601 @@ function edits.title(player, idWord, what)
     return table.concat(did, ' ')
 end
 
+-- ---------------------------------------------------------------------------------------------- points, merits
+-- The point balances of the era (char_points, as the server names them for get/setCurrency), up to 9,999,999.
+local POINTS = {
+    { 'sandoria_cp', "San d'Oria conquest points", 'BASE' }, { 'bastok_cp', 'Bastok conquest points', 'BASE' },
+    { 'windurst_cp', 'Windurst conquest points', 'BASE' }, { 'imperial_standing', 'Imperial Standing', 'TOAU' },
+    { 'leujaoam_assault_point', 'Leujaoam assault points', 'TOAU' },
+    { 'mamool_assault_point', 'Mamool Ja assault points', 'TOAU' },
+    { 'lebros_assault_point', 'Lebros assault points', 'TOAU' },
+    { 'periqia_assault_point', 'Periqia assault points', 'TOAU' },
+    { 'ilrusi_assault_point', 'Ilrusi assault points', 'TOAU' },
+    { 'nyzul_isle_assault_point', 'Nyzul Isle assault points', 'TOAU' }, { 'zeni_point', 'Zeni', 'TOAU' },
+    { 'guild_fishing', 'Fishing guild points', 'BASE' }, { 'guild_woodworking', 'Woodworking guild points', 'BASE' },
+    { 'guild_smithing', 'Smithing guild points', 'BASE' }, { 'guild_goldsmithing', 'Goldsmithing guild points', 'BASE' },
+    { 'guild_weaving', 'Clothcraft guild points', 'BASE' }, { 'guild_leathercraft', 'Leathercraft guild points', 'BASE' },
+    { 'guild_bonecraft', 'Bonecraft guild points', 'BASE' }, { 'guild_alchemy', 'Alchemy guild points', 'BASE' },
+    { 'guild_cooking', 'Cooking guild points', 'BASE' },
+}
+local POINTS_MAX = 9999999
+
+local function eraOn(tag)
+    return tag == 'BASE' or tagInEra(tag)
+end
+
+function edits.points(player, column, value)
+    local info = nil
+    for _, pt in ipairs(POINTS) do
+        if pt[1] == column and eraOn(pt[3]) then
+            info = pt
+        end
+    end
+
+    if not info then
+        return nil, tostring(column) .. " isn't a point balance of this world's era."
+    end
+
+    local amount = tonumber(value)
+    if amount == nil or amount < 0 or amount > POINTS_MAX or amount ~= math.floor(amount) then
+        return nil, 'Points go from 0 to ' .. comma(POINTS_MAX) .. '.'
+    end
+
+    local old = player:getCurrency(column) or 0
+    if old == amount then
+        return info[2] .. ' are already ' .. comma(amount) .. '.'
+    end
+
+    player:setCurrency(column, amount)
+    return info[2] .. ' ' .. comma(old) .. ' -> ' .. comma(amount) .. '.'
+end
+
+local function maxMerits()
+    return mapSetting('MAX_MERIT_POINTS', 30)
+end
+
+function edits.merits(player, value)
+    local n, cap = tonumber(value), maxMerits()
+    if n == nil or n < 0 or n > cap or n ~= math.floor(n) then
+        return nil, 'Unspent merit points go from 0 to ' .. cap .. ' in this world (map.lua MAX_MERIT_POINTS).'
+    end
+
+    local old = player:getMeritCount() or 0
+    if n == old then
+        return 'Unspent merit points are already ' .. n .. '.'
+    end
+
+    if n > old and highestJobLevel(player) < maxLevel() and not bypassing then
+        return need('Merit points are earned at level ' .. maxLevel() .. ': none of your jobs is there yet.')
+    end
+
+    player:setMerits(n)
+    return 'Unspent merit points ' .. old .. ' -> ' .. n .. '.'
+end
+
+-- ---------------------------------------------------------------------------------------------- feature unlocks
+-- What the game's own quests and NPCs open, as the desktop editor sets it. Taking a warp or an attachment away again
+-- has no live counterpart in the server, so that stays with the desktop app.
+-- Home Points: { index, name, era } (globals/homepoint.lua)
+local HOME_POINTS = {
+    { 0, "Southern San d'Oria #1", "BASE" }, { 1, "Southern San d'Oria #2", "BASE" }, { 2, "Southern San d'Oria #3", "BASE" },
+    { 3, "Northern San d'Oria #1", "BASE" }, { 4, "Northern San d'Oria #2", "BASE" }, { 5, "Northern San d'Oria #3", "BASE" },
+    { 6, "Port San d'Oria #1", "BASE" }, { 7, "Port San d'Oria #2", "BASE" }, { 8, "Port San d'Oria #3", "BASE" },
+    { 9, "Bastok Mines #1", "BASE" }, { 10, "Bastok Mines #2", "BASE" }, { 11, "Bastok Markets #1", "BASE" },
+    { 12, "Bastok Markets #2", "BASE" }, { 13, "Bastok Markets #3", "BASE" }, { 14, "Port Bastok #1", "BASE" },
+    { 15, "Port Bastok #2", "BASE" }, { 16, "Metalworks #1", "BASE" }, { 17, "Windurst Waters #1", "BASE" },
+    { 18, "Windurst Waters #2", "BASE" }, { 19, "Windurst Walls #1", "BASE" }, { 20, "Windurst Walls #2", "BASE" },
+    { 21, "Windurst Walls #3", "BASE" }, { 22, "Port Windurst #1", "BASE" }, { 23, "Port Windurst #2", "BASE" },
+    { 24, "Port Windurst #3", "BASE" }, { 25, "Windurst Woods #1", "BASE" }, { 26, "Windurst Woods #2", "BASE" },
+    { 27, "Windurst Woods #3", "BASE" }, { 28, "Windurst Woods #4", "BASE" }, { 29, "Ru'Lude Gardens #1", "BASE" },
+    { 30, "Ru'Lude Gardens #2", "BASE" }, { 31, "Ru'Lude Gardens #3", "BASE" }, { 32, "Upper Jeuno #1", "BASE" },
+    { 33, "Upper Jeuno #2", "BASE" }, { 34, "Upper Jeuno #3", "BASE" }, { 35, "Lower Jeuno #1", "BASE" },
+    { 36, "Lower Jeuno #2", "BASE" }, { 37, "Port Jeuno #1", "BASE" }, { 38, "Port Jeuno #2", "BASE" },
+    { 39, "Kazham #1", "BASE" }, { 40, "Mhaura #1", "BASE" }, { 41, "Norg #1", "BASE" },
+    { 42, "Rabao #1", "BASE" }, { 43, "Selbina #1", "BASE" }, { 44, "Western Adoulin #1", "SOA" },
+    { 45, "Eastern Adoulin #1", "SOA" }, { 46, "Ceizak Battlegrounds #1", "SOA" }, { 47, "Foret de Hennetiel #1", "SOA" },
+    { 48, "Morimar Basalt Fields #1", "SOA" }, { 49, "Yorcia Weald #1", "SOA" }, { 50, "Marjami Ravine #1", "SOA" },
+    { 51, "Kamihr Drifts #1", "SOA" }, { 52, "Yughott Grotto #1", "BASE" }, { 53, "Palborough Mines #1", "BASE" },
+    { 54, "Giddeus #1", "BASE" }, { 55, "Fei'Yin #1", "BASE" }, { 56, "Quicksand Caves #1", "BASE" },
+    { 57, "Den of Rancor #1", "BASE" }, { 58, "Castle Zvahl Keep #1", "BASE" }, { 59, "Ru'Aun Gardens #1", "BASE" },
+    { 60, "Ru'Aun Gardens #3", "BASE" }, { 61, "Ru'Aun Gardens #2", "BASE" }, { 62, "Ru'Aun Gardens #4", "BASE" },
+    { 63, "Ru'Aun Gardens #5", "BASE" }, { 64, "Tavnazian Safehold #1", "BASE" }, { 65, "Aht Urhgan Whitegate #1", "BASE" },
+    { 66, "Nashmau #1", "BASE" }, { 67, "Al Zahbi #1", "BASE" }, { 68, "Southern San d'Oria [ S] #1", "WOTG" },
+    { 69, "Bastok Markets [S] #1", "WOTG" }, { 70, "Windurst Waters [S] #1", "WOTG" }, { 71, "Upper Delkfutt's Tower #1", "BASE" },
+    { 72, "The Shrine of Ru'Avitau #1", "BASE" }, { 73, "Riverne - Site #B01 #1", "BASE" }, { 74, "Bhaflau Thickets #1", "BASE" },
+    { 75, "Caedarva Mire #1", "BASE" }, { 76, "Uleguerand Range #1", "BASE" }, { 77, "Uleguerand Range #2", "BASE" },
+    { 78, "Uleguerand Range #3", "BASE" }, { 79, "Uleguerand Range #4", "BASE" }, { 80, "Uleguerand Range #5", "BASE" },
+    { 81, "Attohwa Chasm #1", "BASE" }, { 82, "Pso'Xja #1", "BASE" }, { 83, "Newton Movalpolos #1", "BASE" },
+    { 84, "Riveren - Site #A01 #1", "BASE" }, { 85, "Al'Taieu #1", "BASE" }, { 86, "Al'Taieu #2", "BASE" },
+    { 87, "Al'Taieu #3", "BASE" }, { 88, "Grand Palace of Hu'Xzoi #1", "BASE" }, { 89, "The Garden of Ru'Hmet #1", "BASE" },
+    { 90, "Mount Zhayolm #1", "BASE" }, { 91, "Cape Teriggan #1", "BASE" }, { 92, "The Boyahda Tree #1", "BASE" },
+    { 93, "Den of Rancor #2", "BASE" }, { 94, "Fei'Yin #2", "BASE" }, { 95, "Ifrit's Cauldron #1", "BASE" },
+    { 96, "Quicksand Caves #2", "BASE" }, { 97, "Southern San d'Oria #4", "BASE" }, { 98, "Northern San d'Oria #4", "BASE" },
+    { 99, "Bastok Mines #3", "BASE" }, { 100, "Bastok Markets #4", "BASE" }, { 101, "Port Bastok #3", "BASE" },
+    { 102, "Metalworks #2", "BASE" }, { 103, "Windurst Waters #3", "BASE" }, { 104, "Norg #2", "BASE" },
+    { 105, "Rabao #2", "BASE" }, { 106, "Aht Urhgan Whitegate #2", "BASE" }, { 107, "Aht Urhgan Whitegate #3", "BASE" },
+    { 108, "Aht Urhgan Whitegate #4", "BASE" }, { 109, "Western Adoulin #2", "SOA" }, { 110, "Eastern Adoulin #2", "SOA" },
+    { 111, "Xarcabard [S] #1", "WOTG" }, { 112, "Leafallia #1", "SOA" }, { 113, "Castle Zvahl Keep [S] #1", "WOTG" },
+    { 114, "Qufim Island #1", "BASE" }, { 115, "Toraimorai Canal #1", "BASE" }, { 116, "Ra'Kaznar Inner Court #1", "SOA" },
+    { 117, "Misareaux Coast #1", "BASE" }, { 118, "Windurst Waters #4", "BASE" }, { 119, "Windurst Woods #5", "BASE" },
+    { 120, "Tavnazian Safehold #2", "BASE" }, { 121, "Tavnazian Safehold #3", "BASE" },
+}
+-- Survival Guides: { set, bit, name, era } (globals/teleports/survival_guide_map.lua)
+local SURVIVAL_GUIDES = {
+    { 0, 0, "West Ronfaure", "BASE" }, { 0, 1, "Valkurm Dunes", "BASE" }, { 0, 2, "Jugner Forest", "BASE" },
+    { 0, 3, "North Gustaberg", "BASE" }, { 0, 4, "Pashhow Marshlands", "BASE" }, { 0, 5, "West Sarutabaruta", "BASE" },
+    { 0, 6, "Buburimu Peninsula", "BASE" }, { 0, 7, "Beaucedine Glacier", "BASE" }, { 0, 8, "Xarcabard", "BASE" },
+    { 0, 9, "Qufim Island", "BASE" }, { 0, 10, "Meriphataud Mountains", "BASE" }, { 0, 11, "The Sanctuary of Zitah", "BASE" },
+    { 0, 12, "Eastern Altepa Desert", "BASE" }, { 0, 13, "Cape Teriggan", "BASE" }, { 0, 14, "Yuhtunga Jungle", "BASE" },
+    { 0, 15, "Yhoator Jungle", "BASE" }, { 0, 16, "Lufaise Meadows", "BASE" }, { 0, 17, "Ruaun Gardens", "BASE" },
+    { 0, 18, "Oldton Movalpolos", "BASE" }, { 0, 19, "Bostaunieux Oubliette", "BASE" }, { 0, 20, "Toraimarai Canal", "BASE" },
+    { 0, 21, "The Eldieme Necropolis", "BASE" }, { 0, 22, "Crawlers Nest", "BASE" }, { 0, 23, "Garlaige Citadel", "BASE" },
+    { 0, 24, "Northern San d'Oria", "BASE" }, { 0, 25, "Bastok Mines", "BASE" }, { 0, 26, "Port Windurst", "BASE" },
+    { 0, 27, "Rulude Gardens", "BASE" }, { 0, 28, "La Theine Plateau", "BASE" }, { 0, 29, "Batallia Downs", "BASE" },
+    { 0, 30, "Konschtat Highlands", "BASE" }, { 0, 31, "Rolanberry Fields", "BASE" }, { 1, 0, "Tahrongi Canyon", "BASE" },
+    { 1, 1, "Sauromugue Champaign", "BASE" }, { 1, 2, "Fort Ghelsba", "BASE" }, { 1, 3, "Beadeaux", "BASE" },
+    { 1, 4, "Davoi", "BASE" }, { 1, 5, "Castle Oztroja", "BASE" }, { 1, 6, "Castle Zvahl Baileys", "BASE" },
+    { 1, 7, "Ranguemont Pass", "BASE" }, { 1, 8, "Lower Delkfutt's Tower", "BASE" }, { 1, 9, "King Ranperres Tomb", "BASE" },
+    { 1, 10, "Dangruf Wadi", "BASE" }, { 1, 11, "Inner Horutoto Ruins", "BASE" }, { 1, 12, "Ordelles Caves", "BASE" },
+    { 1, 13, "Gusgen Mines", "BASE" }, { 1, 14, "Maze of Shakhrami", "BASE" }, { 1, 15, "Romaeve", "BASE" },
+    { 1, 16, "Western Altepa Desert", "BASE" }, { 1, 17, "Temple of Uggalepih", "BASE" }, { 1, 18, "Korroloka Tunnel", "BASE" },
+    { 1, 19, "Kuftal Tunnel", "BASE" }, { 1, 20, "Sea Serpent Grotto", "BASE" }, { 1, 21, "Gustav Tunnel", "BASE" },
+    { 1, 22, "Labyrinth of Onzozo", "BASE" }, { 1, 23, "Carpenters Landing", "BASE" }, { 1, 24, "Bibiki Bay", "BASE" },
+    { 1, 25, "Misareaux Coast", "BASE" }, { 1, 26, "Phomiuna Aqueducts", "BASE" }, { 1, 27, "Sacrarium", "BASE" },
+    { 1, 28, "Wajaom Woodlands", "BASE" }, { 1, 29, "Mamook", "BASE" }, { 1, 30, "Aydeewa Subterrane", "BASE" },
+    { 1, 31, "East Ronfaure [s]", "WOTG" }, { 2, 0, "Jugner Forest [s]", "WOTG" }, { 2, 1, "Vunkerl Inlet [s]", "WOTG" },
+    { 2, 2, "Batallia Downs [s]", "WOTG" }, { 2, 3, "North Gustaberg [s]", "WOTG" }, { 2, 4, "Grauberg [s]", "WOTG" },
+    { 2, 5, "Pashhow Marshlands [s]", "WOTG" }, { 2, 6, "Rolanberry Fields [s]", "WOTG" }, { 2, 7, "West [s]arutabaruta [s]", "WOTG" },
+    { 2, 8, "Fort Karugo Narugo [s]", "WOTG" }, { 2, 9, "Meriphataud Mountains [s]", "WOTG" }, { 2, 10, "Sauromugue Champaign [s]", "WOTG" },
+    { 2, 11, "Beaucedine Glacier [s]", "WOTG" }, { 2, 12, "Castle Zvahl Baileys [s]", "WOTG" }, { 2, 13, "Garlaige Citadel [s]", "WOTG" },
+    { 2, 14, "Crawlers Nest [s]", "WOTG" }, { 2, 15, "The Eldieme Necropolis [s]", "WOTG" }, { 2, 16, "Kazham", "BASE" },
+    { 2, 17, "Norg", "BASE" }, { 2, 18, "Rabao", "BASE" }, { 2, 19, "Tavnazian Safehold", "BASE" },
+    { 2, 20, "Aht Urhgan Whitegate", "BASE" }, { 2, 21, "Nashmau", "BASE" }, { 2, 22, "Southern [s]an Doria [s]", "WOTG" },
+    { 2, 23, "Bastok Markets [s]", "WOTG" }, { 2, 24, "Windurst Waters [s]", "WOTG" }, { 2, 25, "Caedarva Mire", "BASE" },
+    { 2, 26, "Arrapago Reef", "BASE" }, { 2, 27, "Halvung", "BASE" }, { 2, 28, "Behemoths Dominion", "BASE" },
+    { 2, 29, "Dragons Aery", "BASE" }, { 2, 30, "Valley of Sorrows", "BASE" }, { 2, 31, "Ifrit's Cauldron", "BASE" },
+    { 3, 0, "Zeruhn Mines", "BASE" }, { 3, 1, "Eastern Adoulin", "SOA" },
+}
+-- Automaton attachments: { item id, name, later (came after the 75 era) }
+local ATTACHMENTS = {
+    { 8449, "strobe" }, { 8450, "tension_spring" }, { 8451, "inhibitor" },
+    { 8452, "tension_spring_ii" }, { 8453, "attuner" }, { 8454, "reactive_shield" },
+    { 8455, "flame_holder" }, { 8456, "heat_capacitor", true }, { 8457, "strobe_ii", true },
+    { 8458, "tension_spring_iii", true }, { 8459, "inhibitor_ii", true }, { 8460, "tension_spring_iv", true },
+    { 8461, "heat_capacitor_ii", true }, { 8462, "speedloader", true }, { 8463, "speedloader_ii", true },
+    { 8464, "ten._spring_v", true }, { 8465, "magniplug", true }, { 8466, "magniplug_ii", true },
+    { 8481, "mana_booster" }, { 8482, "loudspeaker" }, { 8483, "scanner" },
+    { 8484, "loudspeaker_ii" }, { 8485, "tactical_processor" }, { 8486, "tranquilizer" },
+    { 8487, "ice_maker" }, { 8488, "power_cooler", true }, { 8489, "loudspeaker_iii", true },
+    { 8490, "tranquilizer_ii", true }, { 8491, "amplifier", true }, { 8492, "loudspeaker_iv", true },
+    { 8493, "tranquilizer_iii", true }, { 8494, "amplifier_ii", true }, { 8495, "loudspeaker_v", true },
+    { 8496, "tranquilizer_iv", true }, { 8497, "arcanoclutch", true }, { 8498, "arcanoclutch_ii", true },
+    { 8513, "accelerator" }, { 8514, "scope" }, { 8515, "pattern_reader" },
+    { 8516, "accelerator_ii" }, { 8517, "drum_magazine" }, { 8518, "turbo_charger" },
+    { 8519, "replicator" }, { 8520, "barrage_turbine", true }, { 8521, "turbo_charger_ii", true },
+    { 8522, "accelerator_iii", true }, { 8523, "scope_ii", true }, { 8524, "repeater", true },
+    { 8525, "accelerator_iv", true }, { 8526, "scope_iii", true }, { 8527, "scope_iv", true },
+    { 8528, "truesights", true }, { 8545, "shock_absorber" }, { 8546, "armor_plate" },
+    { 8547, "analyzer" }, { 8548, "armor_plate_ii" }, { 8549, "equalizer" },
+    { 8550, "schurzen" }, { 8551, "hammermill" }, { 8552, "barrier_module_ii", true },
+    { 8553, "shock_absorber_ii", true }, { 8554, "armor_plate_iii", true }, { 8555, "barrier_module", true },
+    { 8556, "armor_plate_iv", true }, { 8557, "shock_absorber_iii", true }, { 8577, "stabilizer" },
+    { 8578, "volt_gun" }, { 8579, "heat_seeker" }, { 8580, "stabilizer_ii" },
+    { 8581, "target_marker" }, { 8582, "dynamo" }, { 8583, "coiler", true },
+    { 8584, "galvanizer", true }, { 8585, "stabilizer_iii", true }, { 8586, "coiler_ii", true },
+    { 8587, "dynamo_ii", true }, { 8588, "stabilizer_iv", true }, { 8589, "dynamo_iii", true },
+    { 8590, "stabilizer_v", true }, { 8609, "mana_jammer" }, { 8610, "heatsink" },
+    { 8611, "stealth_screen" }, { 8612, "mana_jammer_ii" }, { 8613, "mana_channeler" },
+    { 8614, "condenser" }, { 8615, "steam_jacket", true }, { 8616, "percolator", true },
+    { 8617, "mana_jammer_iii", true }, { 8618, "stealth_screen_ii", true }, { 8619, "resister", true },
+    { 8620, "resister_ii", true }, { 8621, "mana_jammer_iv", true }, { 8622, "mana_channeler_ii", true },
+    { 8641, "auto-repair_kit" }, { 8642, "flashbulb" }, { 8643, "damage_gauge" },
+    { 8644, "auto-repair_kit_ii" }, { 8645, "eraser" }, { 8646, "optic_fiber" },
+    { 8648, "vivi-valve", true }, { 8649, "vivi-valve_ii", true }, { 8650, "auto-repair_kit_iii", true },
+    { 8651, "arcanic_cell", true }, { 8652, "arcanic_cell_ii", true }, { 8653, "auto-repair_kit_iv", true },
+    { 8654, "optic_fiber_ii", true }, { 8655, "damage_gauge_ii", true }, { 8673, "mana_tank" },
+    { 8674, "mana_converter" }, { 8675, "mana_conserver" }, { 8676, "mana_tank_ii" },
+    { 8677, "smoke_screen" }, { 8678, "economizer" }, { 8680, "disruptor", true },
+    { 8681, "mana_tank_iii", true }, { 8682, "regulator", true }, { 8683, "mana_tank_iv", true },
+}
+
+local GOBBIEBAG = { 'THE_GOBBIEBAG_PART_I', 'THE_GOBBIEBAG_PART_II', 'THE_GOBBIEBAG_PART_III', 'THE_GOBBIEBAG_PART_IV',
+    'THE_GOBBIEBAG_PART_V', 'THE_GOBBIEBAG_PART_VI', 'THE_GOBBIEBAG_PART_VII', 'THE_GOBBIEBAG_PART_VIII',
+    'THE_GOBBIEBAG_PART_IX', 'THE_GOBBIEBAG_PART_X' }
+local GOBBIEBAG_FAME = { 1, 1, 1, 1, 3, 3, 4, 4, 5, 5 }     -- the Jeuno fame level each part asks for
+local ROMAN = { 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X' }
+local BAG_MIN, BAG_MAX = 30, 80
+local LOCKER_EXPIRY_VAR, LOCKER_ACCESS_VAR = 'mog-locker-expiry-timestamp', 'mog-locker-access-type'
+local VANADIEL_EPOCH, INT_MAX = 1009810800, 2147483647
+local OUTPOSTS = { "Ronfaure", 'Zulkheim', 'Norvallen', 'Gustaberg', 'Derfland', 'Sarutabaruta', 'Kolshushu', 'Aragoneu',
+    'Fauregandi', 'Valdeaunia', 'Qufim Island', "Li'Telor", 'Kuzotz', 'Vollbow', 'Elshimo Lowlands', 'Elshimo Uplands',
+    "Tu'Lia", 'Movalpolos', 'Tavnazian Archipelago' }       -- region 0 ..
+local OUTPOST_ERA = { [17] = 'COP', [18] = 'COP' }
+local RUNIC_PORTALS = { 'Azouph Isle', 'Dvucca Isle', 'Mamool Ja Training Grounds', 'Halvung', 'Ilrusi Atoll', 'Nyzul Isle' }
+local TELE = { RUNIC_PORTAL = 3, HOMEPOINT = 9, SURVIVAL = 10 }
+
+local function teleType(name)
+    return xi.teleport and xi.teleport.type and xi.teleport.type[name] or TELE[name]
+end
+
+local function gobbieParts(player)
+    local ids = xi.quest.id.jeuno or {}
+    local done = 0
+    for _, name in ipairs(GOBBIEBAG) do
+        if ids[name] and player:hasCompletedQuest(LOG_ID.jeuno, ids[name]) then
+            done = done + 1
+        else
+            break
+        end
+    end
+
+    return done
+end
+
+-- items in a bag past a size: the server would lose them
+local function itemsPast(player, bag, size)
+    local cut = {}
+    for slot = size + 1, BAG_MAX do
+        if player:getStorageItem(bag, slot, 0) then
+            cut[#cut + 1] = slot
+        end
+    end
+
+    return cut
+end
+
+local function resize(player, bag, size, label)
+    local old = player:getContainerSize(bag) or 0
+    if size == old then
+        return nil
+    end
+
+    local cut = itemsPast(player, bag, size)
+    if #cut > 0 then
+        return false, string.format('The %s has items in slot %s, past the new size %d: move or remove them first.',
+            label, table.concat(cut, ', '), size)
+    end
+
+    player:changeContainerSize(bag, size - old)    -- the server takes the difference
+    return true, old
+end
+
+function edits.gobbiebag(player, value)
+    local parts = tonumber(value)
+    if parts == nil or parts < 0 or parts > #GOBBIEBAG or parts ~= math.floor(parts) then
+        return nil, 'The Gobbiebag has ' .. #GOBBIEBAG .. ' parts.'
+    end
+
+    local ids = xi.quest.id.jeuno or {}
+    local fameNeeded = 0
+    for i = 1, parts do
+        if ids[GOBBIEBAG[i]] and not player:hasCompletedQuest(LOG_ID.jeuno, ids[GOBBIEBAG[i]]) then
+            fameNeeded = math.max(fameNeeded, GOBBIEBAG_FAME[i])
+        end
+    end
+
+    local jeuno = player:getFameLevel(3)
+    if fameNeeded > jeuno and not bypassing then
+        return need('Those Gobbiebag parts need Jeuno fame level ' .. fameNeeded .. ' (you are at ' .. jeuno ..
+            "; Jeuno fame follows San d'Oria, Bastok and Windurst).")
+    end
+
+    local size = math.max(setting('START_INVENTORY', BAG_MIN), BAG_MIN + 5 * parts)
+    local did = {}
+    local ok, old = resize(player, 0, size, 'inventory')
+    if ok == false then
+        return nil, old
+    elseif ok then
+        did[#did + 1] = 'Inventory ' .. old .. ' -> ' .. size .. ' slots.'
+    end
+
+    local satchel = player:getContainerSize(5) or 0
+    if satchel > 0 and satchel ~= size then
+        local sok, sold = resize(player, 5, size, 'Mog Satchel')
+        if sok == false then
+            return nil, sold
+        elseif sok then
+            did[#did + 1] = 'Mog Satchel ' .. sold .. ' -> ' .. size .. ' slots.'
+        end
+    end
+
+    local changed = false
+    for i, name in ipairs(GOBBIEBAG) do
+        local id = ids[name]
+        if id then
+            local done = player:hasCompletedQuest(LOG_ID.jeuno, id)
+            if i <= parts and not done then
+                player:completeQuest(LOG_ID.jeuno, id)
+                changed = true
+            elseif i > parts and (done or player:getQuestStatus(LOG_ID.jeuno, id) ~= 0) then
+                player:delQuest(LOG_ID.jeuno, id)
+                changed = true
+            end
+        end
+    end
+
+    if not changed and #did == 0 then
+        return 'The Gobbiebag is already at ' .. (parts > 0 and ('Part ' .. ROMAN[parts]) or 'no part') .. '.'
+    end
+
+    table.insert(did, 1, parts > 0 and ('Gobbiebag: Parts I-' .. ROMAN[parts] .. ' complete.') or 'Gobbiebag: no part done.')
+    if size == setting('START_INVENTORY', BAG_MIN) and #did == 1 then
+        did[#did + 1] = 'This world starts every bag at ' .. size .. ' slots, so the parts change only the quest log.'
+    end
+
+    return table.concat(did, ' ')
+end
+
+function edits.sack(player, value)
+    local size = tonumber(value)
+    if size == nil or (size ~= 0 and (size % 5 ~= 0 or size < BAG_MIN or size > BAG_MAX)) then
+        return nil, 'The Mog Sack is not bought (0) or ' .. BAG_MIN .. ' to ' .. BAG_MAX .. ' slots, in steps of 5.'
+    end
+
+    local old = player:getContainerSize(6) or 0
+    if size == old then
+        return 'The Mog Sack is already ' .. (size > 0 and (size .. ' slots') or 'not bought') .. '.'
+    end
+
+    local inv = player:getContainerSize(0) or 0
+    if size > BAG_MIN and size > inv and not bypassing then
+        return need('The Artisan Moogle grows the Mog Sack only up to the inventory size (' .. inv .. ').')
+    end
+
+    local ok, why = resize(player, 6, size, 'Mog Sack')
+    if ok == false then
+        return nil, why
+    end
+
+    if old == 0 then
+        return 'Mog Sack bought (' .. size .. ' slots; it costs 9,980 gil in the game, not charged here).'
+    end
+
+    return 'Mog Sack ' .. (size > 0 and (old .. ' -> ' .. size .. ' slots.') or 'closed.')
+end
+
+local function vanaNow()
+    return os.time() - VANADIEL_EPOCH
+end
+
+local function lockerText(expiry)
+    if expiry == 0 then
+        return 'never opened'
+    elseif expiry == -1 or expiry < vanaNow() then
+        return 'opened, lease run out'
+    elseif expiry >= INT_MAX then
+        return 'leased for good'
+    end
+
+    return 'leased for ' .. math.floor((expiry - vanaNow()) / 86400) .. ' more days'
+end
+
+function edits.locker(player, state, days, access)
+    if not tagInEra('TOAU') then
+        return nil, 'The Mog Locker came with Treasures of Aht Urhgan, which is off in this world.'
+    end
+
+    local old = player:getCharVar(LOCKER_EXPIRY_VAR) or 0
+    local new
+    if state == 'closed' then
+        new = 0
+    elseif state == 'expired' then
+        new = -1
+    elseif state == 'lease' then
+        if days == nil or days == 'max' then
+            new = INT_MAX
+        else
+            local d = tonumber(days)
+            if d == nil or d < 1 or d > 9999 then
+                return nil, 'A lease runs 1 to 9999 days (or for good).'
+            end
+
+            new = math.min(INT_MAX, vanaNow() + math.floor(d) * 86400)
+        end
+    else
+        return nil, 'The Mog Locker is closed, expired or leased.'
+    end
+
+    local did = {}
+    if new == 0 then
+        local ok, why = resize(player, 4, 0, 'Mog Locker')
+        if ok == false then
+            return nil, 'The Mog Locker still holds items: move or remove them first.'
+        end
+
+        player:setCharVar(LOCKER_ACCESS_VAR, 0)
+    elseif (player:getContainerSize(4) or 0) == 0 then
+        resize(player, 4, 30, 'Mog Locker')
+        did[#did + 1] = 'Mog Locker opened (30 slots).'
+    end
+
+    if new ~= old then
+        player:setCharVar(LOCKER_EXPIRY_VAR, new)
+        table.insert(did, 1, 'Mog Locker ' .. lockerText(old) .. ' -> ' .. lockerText(new) .. '.')
+    end
+
+    local a = tonumber(access)
+    if a ~= nil and new ~= 0 then
+        if a ~= 0 and a ~= 1 then
+            return nil, 'Locker access is Al Zahbi only (0) or all areas (1).'
+        end
+
+        if a ~= (player:getCharVar(LOCKER_ACCESS_VAR) or 0) then
+            player:setCharVar(LOCKER_ACCESS_VAR, a)
+            did[#did + 1] = 'Mog Locker access: ' .. (a == 1 and 'all areas.' or 'Al Zahbi only.')
+        end
+    end
+
+    if #did == 0 then
+        return 'The Mog Locker is already ' .. lockerText(new) .. '.'
+    end
+
+    return table.concat(did, ' ')
+end
+
+-- "<what> <which|all> on": opens a warp or an attachment. Off can't be done live.
+local function openList(player, onoff, what, list, has, add, label)
+    if onoff == 'off' then
+        return nil, 'Closing ' .. what .. " again can't be done while you are logged in (the server has no way to " ..
+            'take one back live). Use the desktop app with the world stopped.'
+    end
+
+    local opened = {}
+    for _, e in ipairs(list) do
+        if not has(e) then
+            add(e)
+            opened[#opened + 1] = label(e)
+        end
+    end
+
+    return opened
+end
+
+local function opened(list, all, noun, verb)
+    if #list == 0 then
+        return 'Already ' .. verb .. ': nothing to do.'
+    end
+
+    local what = (all and #list > 3) and ('all ' .. #list .. ' of the era') or table.concat(list, ', ')
+    return noun .. (#list > 1 and 's' or '') .. ' ' .. verb .. ': ' .. what .. '.'
+end
+
+function edits.outpost(player, which, onoff)
+    local nation = player:getNation()
+    if nation < 0 or nation > 2 then
+        return nil, 'You have no nation, so no outpost warps.'
+    end
+
+    local list = {}
+    for region = 0, #OUTPOSTS - 1 do
+        local era = OUTPOST_ERA[region]
+        if (which == 'all' or tonumber(which) == region) and (era == nil or tagInEra(era)) then
+            list[#list + 1] = region
+        end
+    end
+
+    if #list == 0 then
+        return nil, "There is no outpost " .. tostring(which) .. " in this world's era."
+    end
+
+    local done, why = openList(player, onoff, 'an outpost warp', list,
+        function(r) return player:hasTeleport(nation, r + 5) end,
+        function(r) player:addTeleport(nation, r + 5) end,
+        function(r) return OUTPOSTS[r + 1] end)
+    if not done then
+        return nil, why
+    end
+
+    return opened(done, which == 'all', 'Outpost warp', 'opened')
+end
+
+function edits.runic(player, which, onoff)
+    if not tagInEra('TOAU') then
+        return nil, 'Runic portals came with Treasures of Aht Urhgan, which is off in this world.'
+    end
+
+    local list = {}
+    for portal = 1, #RUNIC_PORTALS do
+        if which == 'all' or tonumber(which) == portal then
+            list[#list + 1] = portal
+        end
+    end
+
+    if #list == 0 then
+        return nil, 'There is no runic portal ' .. tostring(which) .. '.'
+    end
+
+    local t = teleType('RUNIC_PORTAL')
+    local done, why = openList(player, onoff, 'a runic portal', list,
+        function(n) return player:hasTeleport(t, n) end,
+        function(n) player:addTeleport(t, n) end,
+        function(n) return RUNIC_PORTALS[n] end)
+    if not done then
+        return nil, why
+    end
+
+    return opened(done, which == 'all', 'Runic portal', 'attuned')
+end
+
+function edits.homepoint(player, which, onoff)
+    local list = {}
+    for _, hp in ipairs(HOME_POINTS) do
+        if (which == 'all' or tonumber(which) == hp[1]) and eraOn(hp[3]) then
+            list[#list + 1] = hp
+        end
+    end
+
+    if #list == 0 then
+        return nil, 'There is no Home Point ' .. tostring(which) .. " in this world's era."
+    end
+
+    local t = teleType('HOMEPOINT')
+    local done, why = openList(player, onoff, 'a Home Point', list,
+        function(hp) return player:hasTeleport(t, hp[1] % 32, math.floor(hp[1] / 32)) end,
+        function(hp) player:addTeleport(t, hp[1] % 32, math.floor(hp[1] / 32)) end,
+        function(hp) return hp[2] end)
+    if not done then
+        return nil, why
+    end
+
+    return opened(done, which == 'all', 'Home Point warp', 'registered')
+end
+
+function edits.guide(player, which, onoff)
+    local list = {}
+    for _, g in ipairs(SURVIVAL_GUIDES) do
+        if (which == 'all' or which == (g[1] .. ':' .. g[2])) and eraOn(g[4]) then
+            list[#list + 1] = g
+        end
+    end
+
+    if #list == 0 then
+        return nil, 'There is no Survival Guide ' .. tostring(which) .. " in this world's era."
+    end
+
+    local t = teleType('SURVIVAL')
+    local done, why = openList(player, onoff, 'a Survival Guide', list,
+        function(g) return player:hasTeleport(t, g[2], g[1]) end,
+        function(g) player:addTeleport(t, g[2], g[1]) end,
+        function(g) return g[3] end)
+    if not done then
+        return nil, why
+    end
+
+    return opened(done, which == 'all', 'Survival Guide', 'registered')
+end
+
+function edits.attachment(player, which, onoff)
+    if not tagInEra('TOAU') then
+        return nil, 'Automatons came with Treasures of Aht Urhgan, which is off in this world.'
+    end
+
+    local list = {}
+    for _, a in ipairs(ATTACHMENTS) do
+        if (which == 'all' or tonumber(which) == a[1]) and (not a[3] or tagInEra('SOA')) then
+            list[#list + 1] = a
+        end
+    end
+
+    if #list == 0 then
+        return nil, 'There is no attachment ' .. tostring(which) .. " in this world's era."
+    end
+
+    if onoff ~= 'off' and not hasJob(player, 18) and not bypassing then
+        return need("You aren't a Puppetmaster yet: attachments are unlocked by trading them as one.")
+    end
+
+    local done, why = openList(player, onoff, 'an attachment', list,
+        function(a) return player:hasAttachment(a[1]) end,
+        function(a) player:unlockAttachment(a[1]) end,
+        function(a) return pretty(a[2]) end)
+    if not done then
+        return nil, why
+    end
+
+    return opened(done, which == 'all', 'Automaton attachment', 'unlocked')
+end
+
 -- a list sent as lines of one kind, each short enough for the chat (the add-on joins them)
 local function listLines(player, kind, parts)
     local cur = {}
@@ -2111,6 +2706,52 @@ function queries.titles(player)
     end
 
     listLines(player, 'ti', parts)
+end
+
+function queries.unlocks(player)
+    local pts = {}
+    for _, pt in ipairs(POINTS) do
+        if eraOn(pt[3]) then
+            pts[#pts + 1] = pt[1] .. '=' .. (player:getCurrency(pt[1]) or 0)
+        end
+    end
+
+    listLines(player, 'pt', pts)
+    local nation = player:getNation()
+    local outposts = (nation >= 0 and nation <= 2) and (player:getTeleport(nation) or 0) or 0
+    listLines(player, 'ft', { 'merits=' .. (player:getMeritCount() or 0), 'meritmax=' .. maxMerits(),
+        'inv=' .. (player:getContainerSize(0) or 0), 'sat=' .. (player:getContainerSize(5) or 0),
+        'sack=' .. (player:getContainerSize(6) or 0), 'locker=' .. (player:getContainerSize(4) or 0),
+        'lexp=' .. (player:getCharVar(LOCKER_EXPIRY_VAR) or 0), 'lnow=' .. vanaNow(),
+        'lacc=' .. (player:getCharVar(LOCKER_ACCESS_VAR) or 0), 'gobbie=' .. gobbieParts(player),
+        'start=' .. setting('START_INVENTORY', BAG_MIN), 'outposts=' .. outposts,
+        'runic=' .. (player:getTeleport(teleType('RUNIC_PORTAL')) or 0), 'pup=' .. (hasJob(player, 18) and 1 or 0) })
+    local hps, t = {}, teleType('HOMEPOINT')
+    for _, hp in ipairs(HOME_POINTS) do
+        if eraOn(hp[3]) and player:hasTeleport(t, hp[1] % 32, math.floor(hp[1] / 32)) then
+            hps[#hps + 1] = tostring(hp[1])
+        end
+    end
+
+    listLines(player, 'hp', hps)
+    local sgs, g = {}, teleType('SURVIVAL')
+    for _, sg in ipairs(SURVIVAL_GUIDES) do
+        if eraOn(sg[4]) and player:hasTeleport(g, sg[2], sg[1]) then
+            sgs[#sgs + 1] = sg[1] .. ':' .. sg[2]
+        end
+    end
+
+    listLines(player, 'sg', sgs)
+    local ats = {}
+    if tagInEra('TOAU') then
+        for _, a in ipairs(ATTACHMENTS) do
+            if player:hasAttachment(a[1]) then
+                ats[#ats + 1] = tostring(a[1])
+            end
+        end
+    end
+
+    listLines(player, 'at', ats)
 end
 
 local command = {}
