@@ -2,9 +2,11 @@
 
 By **NaturalGhast**
 
-A character editor for **XI Forever Offline**, the single-player world you run on your own PC. Change job levels, unlock jobs and features, learn spells and weapon skills, raise skills and crafts, set missions and merits, hand out items, gil and points, set fame and quests, rename your character and change their looks. Each change follows the game's own rules, so the character still loads and plays normally.
+A character editor for [XI: Forever Offline](https://github.com/Hurami89/xi-forever-offline).
 
-It edits **your own offline world only**. It never connects to the retail game or to Square Enix's servers.
+Level jobs, unlock features, learn spells and weapon skills, raise skills and crafts, move through missions, spend merits, and give items, gil and points. You can also set fame and quests, or rename a character and change their looks. Every change follows the game's own rules, so the character loads and plays normally afterwards.
+
+It only edits characters in a database on your own PC. It can't be used on characters on a remote server.
 
 ![The editor: jobs on the left, pending changes and what each one does on the right](docs/screenshot.png)
 
@@ -14,19 +16,19 @@ Get `XIForeverCharEditor-<version>.zip` from the [Releases page](../../releases/
 
 **You need:**
 - Windows 10 or 11. The window uses Microsoft Edge WebView2, which Windows 11 and current Windows 10 already have.
-- XI Forever Offline set up with its launcher. The editor reads that folder and comes with nothing of the game itself.
+- XI: Forever Offline set up with its launcher. The editor reads that folder and doesn't include any game files itself.
 
 Windows SmartScreen may warn the first time, since the exe isn't code-signed: click **More info › Run anyway**.
 
 ## Using it
 
 1. In the XI Forever launcher, **STOP** the world if it's running. The editor won't write while the game server runs: the server keeps characters in memory and would overwrite the edit.
-2. Start `XIForeverCharEditor.exe`. It finds your XI Forever Offline folder by itself, or asks for it once.
+2. Start `XIForeverCharEditor.exe`. It finds your XI: Forever Offline folder by itself, or asks for it once.
 3. The editor needs the world's database running, since that's where characters live. If it isn't, press **Start database**: the editor starts it the way the launcher does, and stops it again when you close the window. A database the launcher started stays running.
 4. Pick a character. Make your changes in the tabs: they line up under **Pending changes**, each one showing what it will do. Nothing is written yet.
 5. Press **Apply**. The editor first saves a backup of the character, then writes everything in one go.
 
-To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op page › Restore. Backups go to the `backups` folder of your XI Forever Offline folder, in the launcher's own format.
+To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op page › Restore. Backups go to the `backups` folder of your XI: Forever Offline folder, in the launcher's own format.
 
 ## What you can change
 
@@ -120,7 +122,7 @@ A hardcore character can be edited, with a warning.
 
 ## Options
 
-The app finds the XI Forever Offline folder itself, trying in this order:
+The app finds the XI: Forever Offline folder itself, trying in this order:
 - `--kit <folder>`;
 - the folder chosen last time;
 - the folder the app sits in, or one above it;
