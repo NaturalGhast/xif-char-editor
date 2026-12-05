@@ -139,6 +139,10 @@ Other options: `--db-port <port>` and `--backup-dir <folder>`.
 
 The app keeps its settings and a log in `%LOCALAPPDATA%\XIForeverCharEditor`.
 
+## In the game (early preview)
+
+An in-game version is being built in [`ingame/`](ingame/README.md): an Ashita add-on and a small server module. It works only on your own XI: Forever Offline world on this PC, never over a network connection, and for now it only shows the character.
+
 ## For developers
 
 The editor is Python. A small server bound to 127.0.0.1 serves a page and a JSON API, and the desktop app shows that page in its own window (pywebview).
