@@ -3,7 +3,7 @@ XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 
 
 ONLY FOR YOUR OWN XI: FOREVER OFFLINE WORLD, PLAYED ON THIS PC. The add-on reads the address the game was started
 for (xiloader's --server) and does nothing at all, not even a hello to the server, unless it is this PC
-(127.x.x.x, localhost or ::1). The server half (server/modules/custom/lua/xifedit.lua) refuses on its own too: on a
+(127.x.x.x, localhost or ::1). The server half (server/modules/custom/late/xifedit.lua) refuses on its own too: on a
 server that isn't an XI: Forever Offline world started by its launcher, for a co-op visitor, and while the world is
 hosting co-op, it answers nothing but a refusal.
 

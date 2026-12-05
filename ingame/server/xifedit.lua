@@ -12,8 +12,9 @@
 -- With hosting off, the launcher points every zone at 127.0.0.1: only a game on this PC can be in the world at all.
 -- The add-on also refuses to run unless the game was started for a server on this PC (--server 127.0.0.1).
 --
--- Install: copy this file to server/modules/custom/lua/xifedit.lua, add the line custom/lua/xifedit.lua to
--- server/modules/init.txt, and restart the world.
+-- Install: copy this file to server/modules/custom/late/xifedit.lua and restart the world. Every file in custom/late
+-- loads (the launcher keeps that folder in modules/init.txt, as its last entry), so no init.txt line is needed, and a
+-- launcher update that replaces init.txt leaves it alone.
 -----------------------------------
 require('modules/module_utils')
 

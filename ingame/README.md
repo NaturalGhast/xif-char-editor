@@ -15,11 +15,8 @@ The in-game editor never works over a network connection. It checks that twice, 
 ## Install
 
 1. Stop the world in the XI: Forever Offline launcher.
-2. Server half: copy `server/xifedit.lua` to `<XI Forever Offline>\server\modules\custom\lua\xifedit.lua`. Then add this line at the end of `<XI Forever Offline>\server\modules\init.txt`:
-   ```
-   custom/lua/xifedit.lua
-   ```
+2. Server half: copy `server/xifedit.lua` to `<XI Forever Offline>\server\modules\custom\late\xifedit.lua`. Every file in that folder loads, so `init.txt` needs no change.
 3. Add-on: copy the `addon/xifedit` folder to `<XI Forever Offline>\Ashita\addons\xifedit`.
 4. Start the world. In the game, type `/addon load xifedit`, then `/xifedit` to open the window.
 
-A launcher update may replace `init.txt`. If `/xifedit` stops answering after an update, add the line again.
+A launcher update replaces `init.txt` but keeps the `custom/late` folder in it, so the module survives updates. If `/xifedit` ever stops answering after an update, check that `xifedit.lua` is still in that folder.
