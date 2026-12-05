@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.9'
+local VERSION = '1.0'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -770,6 +770,148 @@ function edits.remove(player, bag, slot, id)
     end
 
     return string.format('%d x %s removed from the %s.', qty, name, BAGS[bag].name)
+end
+
+
+-- The delivery box. The server's Lua can post an item to a character's incoming box (SendItemToDeliveryBox, a stack
+-- at a time, as a reward or the launcher's mail) and, on this world, take the whole box out at once (DeliveryTakeAll,
+-- the !deliverybox command's C++). Taking out or deleting one row, and mailing gil, are done in the desktop app.
+local DELIVERY_MAX_STACKS = 100
+local DELIVERY_SENDER = 'Moogle'
+
+local function senderName(text)
+    local s = tostring(text or ''):gsub('_', ' '):match('^%s*(.-)%s*$')
+    if s == '' then
+        return DELIVERY_SENDER
+    end
+    if #s > 15 or not s:match('^%w') or not s:match("^[%w '%-]+$") then
+        return nil
+    end
+    return s
+end
+
+-- "deliver <id> <quantity> from:<sender, spaces as _>": the item into the incoming delivery box, as mail
+function edits.deliver(player, id, qty, from)
+    if tostring(id or ''):lower() == 'gil' or tonumber(id) == 65535 then
+        return nil, "Gil can't be mailed from in the game: set it in the gil box, or mail it with the desktop app."
+    end
+
+    id, qty = tonumber(id), tonumber(qty or 1)
+    if id == nil or id ~= math.floor(id) or id < 1 or id > 65535 then
+        return nil, 'Pick an item first.'
+    end
+
+    if qty == nil or qty ~= math.floor(qty) or qty < 1 then
+        return nil, 'Send at least one.'
+    end
+
+    local sender = senderName(tostring(from or ''):match('^from:(.*)$'))
+    if sender == nil then
+        return nil, "A sender's name is 1-15 letters, digits, spaces, ' or -."
+    end
+
+    if type(SendItemToDeliveryBox) ~= 'function' then
+        return nil, "This map server can't post to the delivery box from Lua."
+    end
+
+    local items = loadItems()
+    if items == nil then
+        return nil, 'The server could not read its item list (' .. paths.items .. ').'
+    end
+
+    local item = items[id]
+    if item == nil then
+        return nil, 'Item ' .. id .. " is not in this world's item list."
+    end
+
+    local name = item.name
+    if item.type == '@CURRENCY_TYPE' then
+        return nil, name .. " can't be sent: it is a currency."
+    end
+
+    if item.type == '@LINKSHELL_TYPE' or hasFlag(item, 'FLAG_LINKSHELL') or (id >= 513 and id <= 515) then
+        return nil, name .. " can't be sent: linkshells are made in the game."
+    end
+
+    local level = itemLevel(id)
+    if level > maxLevel() then
+        return nil, name .. " can't be sent: it is level " .. level .. " gear, above this world's level cap (" ..
+            maxLevel() .. ').'
+    end
+
+    if hasFlag(item, 'FLAG_RARE') and (qty > 1 or player:hasItem(id)) and not bypassing then
+        return need(name .. ' is Rare: a character can hold only one' ..
+            (player:hasItem(id) and ', and you already have one' or '') ..
+            ". The game won't hand out a second from the box.")
+    end
+
+    local stack = math.max(1, item.stack or 1)
+    local stacks = math.ceil(qty / stack)
+    if stacks > DELIVERY_MAX_STACKS then
+        return nil, string.format("That's %d stacks of %s: send at most %d at a time.", stacks, name,
+            DELIVERY_MAX_STACKS)
+    end
+
+    local who, sent, left = player:getName(), 0, qty
+    while left > 0 do
+        local put = math.min(stack, left)
+        local code = tonumber(SendItemToDeliveryBox(who, id, put, sender))
+        if code ~= 0 and code ~= 1 then
+            break
+        end
+        sent, left = sent + put, left - put
+    end
+
+    if sent == 0 then
+        return nil, 'The server would not post ' .. name .. ' to the delivery box (the box may be too full).'
+    end
+
+    local said = string.format('%d x %s sent to the delivery box, from %s%s.', sent, name, sender,
+        stacks > 1 and string.format(' (%d stacks)', math.ceil(sent / stack)) or '')
+    if sent < qty then
+        said = said .. ' The server stopped at ' .. sent .. ' of ' .. qty .. ' (the box may be too full).'
+    end
+    said = said .. ' Collect it at a moogle, or with Collect all.'
+
+    if hasFlag(item, 'FLAG_EX') then
+        said = said .. " It is Ex: it can't be traded away again."
+    end
+
+    return said
+end
+
+-- "collect": everything waiting in the incoming box into the inventory, until it is full (DeliveryTakeAll)
+function edits.collect(player)
+    if type(DeliveryTakeAll) ~= 'function' then
+        return nil, 'Collecting needs the newer map server (the one with !deliverybox).'
+    end
+
+    local taken, left, why = DeliveryTakeAll(player:getID())
+    taken, left, why = tonumber(taken) or 0, tonumber(left) or 0, tostring(why or '')
+    if why == 'open' then
+        return nil, 'Close the delivery box window first.'
+    end
+
+    if why == 'offline' then
+        return nil, 'The server could not find you in the world.'
+    end
+
+    if taken == 0 and left == 0 then
+        return 'Your delivery box is empty.'
+    end
+
+    local said = string.format('Took %d item%s from the delivery box into the inventory.', taken,
+        taken == 1 and '' or 's')
+    if left > 0 then
+        if why == 'full' then
+            said = said .. string.format(' The inventory is full: %d still waiting.', left)
+        else
+            said = said .. string.format(" %d left (Rare items you already have, or ones this server doesn't know, " ..
+                'stay in the box).', left)
+        end
+    end
+
+    return said
 end
 
 

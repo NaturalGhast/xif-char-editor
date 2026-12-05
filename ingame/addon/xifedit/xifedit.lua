@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.9';
+addon.version = '1.0';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -54,7 +54,8 @@ local S = {
     filter = { cat = nil, group = nil, job = 0, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
                giveable = { true }, sort = 'name' },
     openGroups = {},      -- the item categories opened in the browser
-    giveBag = 0,          -- the bag the browser gives to
+    giveBag = 0,          -- the bag the browser gives to (MAIL: the delivery box)
+    sender = { 'Moogle' },  -- who the delivery box says sent it
     openBags = { [0] = true },
     moves = {},           -- items given for another bag, being moved there: { bag, id, slot, qty, since, sentAt }
     queue = {},           -- the pending changes: { key, action, title, auto = { lines }, note, ok, answer }
@@ -154,6 +155,13 @@ local BAG_ORDER = { 0, 1, 9, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16 };
 local BAG_NOTE = { [1] = 'in your Mog House', [9] = 'in your Mog House', [2] = 'Mog House, furnishings',
     [4] = 'in your Mog House', [8] = 'equipment' };
 for n = 10, 16 do BAG_NOTE[n] = 'equipment'; end
+local MAIL = 99           -- the browser's "to" choice for the delivery box
+BAG_NAMES[MAIL] = 'Delivery box';
+
+-- a sender's name as the game takes it: 1-15 letters, digits, spaces, ' or -
+local function goodSender(name)
+    return #name >= 1 and #name <= 15 and name:match('^%w') ~= nil and name:match("^[%w '%-]+$") ~= nil;
+end
 
 local function inventory()
     local ok, inv = pcall(function() return AshitaCore:GetMemoryManager():GetInventory(); end);
@@ -1123,7 +1131,14 @@ local function resultsPane(list, maxLevel)
             local q = it.rare and 1 or S.qty[1];
             local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d %d', it.id, q, S.giveBag),
                          title = string.format('Give %d x %s -> %s', q, it.name, BAG_NAMES[S.giveBag]) };
-            if S.giveBag ~= 0 then op.auto = { 'Through the inventory, then moved to the ' .. BAG_NAMES[S.giveBag] .. '.' }; end
+            if S.giveBag == MAIL then
+                local from = S.sender[1]:match('^%s*(.-)%s*$');
+                if from == '' then from = 'Moogle'; end
+                op.action = string.format('deliver %d %d from:%s', it.id, q, from:gsub(' ', '_'));
+                op.title = string.format('Mail %d x %s to the delivery box, from %s', q, it.name, from);
+            elseif S.giveBag ~= 0 then
+                op.auto = { 'Through the inventory, then moved to the ' .. BAG_NAMES[S.giveBag] .. '.' };
+            end
             if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
             if it.ex then op.note = "Ex: it can't be traded away again."; end
             if q > it.stack then op.note = string.format('%d stacks of %d.', math.ceil(q / it.stack), it.stack); end
@@ -1186,10 +1201,11 @@ local function itemsTab()
     txt('to'); same();
     imgui.PushItemWidth(bagW);
     local function bagLabel(bag)
+        if bag == MAIL then return 'Delivery box (as mail)'; end
         local b = readBag(bag);
         return string.format('%s  (%d free)', BAG_NAMES[bag], b and (b.size - b.used) or 0);
     end
-    if readBag(S.giveBag) == nil then S.giveBag = 0; end
+    if S.giveBag ~= MAIL and readBag(S.giveBag) == nil then S.giveBag = 0; end
     if imgui.BeginCombo('##xifedit_bag', bagLabel(S.giveBag)) then
         local ok, err = pcall(function()
             for _, bag in ipairs(BAG_ORDER) do
@@ -1198,11 +1214,26 @@ local function itemsTab()
                     if imgui.Selectable(label .. '##xifedit_bag' .. bag, S.giveBag == bag) then S.giveBag = bag; end
                 end
             end
+            if imgui.Selectable(bagLabel(MAIL) .. '  - collect it at a moogle##xifedit_bag' .. MAIL, S.giveBag == MAIL) then
+                S.giveBag = MAIL;
+            end
         end);
         imgui.EndCombo();
         if not ok then error(err, 0); end
     end
     imgui.PopItemWidth();
+    if S.giveBag == MAIL then
+        flow(textW('from') + GAP + 170);
+        txt('from'); same();
+        imgui.PushItemWidth(170);
+        imgui.InputText('##xifedit_sender', S.sender, 16);
+        imgui.PopItemWidth();
+        local from = S.sender[1]:match('^%s*(.-)%s*$');
+        if from ~= '' and not goodSender(from) then
+            flow(textW("1-15 letters, digits, spaces, ' or -"));
+            txt("1-15 letters, digits, spaces, ' or -", C.dangerText);
+        end
+    end
 
     flowStart();
     local comboW = textW('WAR') + frameH() + 2 * PAD_X + 10;
@@ -1265,6 +1296,24 @@ local function bagsTab()
     heading('Bags');
     wrapped('What the game on this PC shows in each of your bags. Remove takes an item away for good (equipped items ' ..
         'have to come off first). The Mog Safe, Storage and Mog Locker change only in your Mog House.', C.muted);
+    imgui.Spacing();
+    card('##xifedit_mailcard', 3, function()
+        flowStart();
+        flow(textW('Delivery box') + GAP);
+        txt('Delivery box');
+        local pend = queued('collect');
+        local label = pend and 'Collect all (queued)' or 'Collect all';
+        flow(buttonW(label));
+        if pend then
+            disabledButton(label);
+        elseif button('Collect all##xifedit_collect') then
+            enqueue({ key = 'collect', action = 'collect', title = 'Collect everything in the delivery box',
+                      note = 'Into the inventory, until it is full.' });
+        end
+        wrapped('Takes everything waiting in your delivery box into the inventory (gil into your gil). Close the ' ..
+            "delivery box window first. To mail yourself an item, pick Delivery box under Items & Gil. Taking out or " ..
+            'deleting one delivery, and mailing gil, are done in the desktop app.', C.muted);
+    end);
     for _, bag in ipairs(BAG_ORDER) do
         local b = readBag(bag);
         if b then
@@ -2373,10 +2422,32 @@ local function unlocksTab()
     end
 end
 
+local DESKTOP_ONLY = {
+    { 'Name, race, face and size', 'The game reads them only at log-in, so they change with the character logged out.' },
+    { 'Job levels other than your main job, and locking a job again',
+      'The server changes the level of the job you are on. Change jobs at your Mog House to set another one.' },
+    { 'Single merit upgrades', 'Set unspent merit points under Points & unlocks, then spend them at a moogle.' },
+    { 'The delivery box, one row at a time, and mailing gil',
+      'Collect all and mailing items work here (Bags, and Items & Gil).' },
+    { 'Closing warps and locking automaton attachments', 'They open here, but only the desktop app takes them back.' },
+    { 'Taking back a quest that unlocked a job or support jobs', 'That would lock the job again.' },
+    { 'Backups', 'The desktop app keeps one before every save, and puts them back.' },
+};
+
+local function desktopTab()
+    heading('Desktop app only');
+    wrapped('These change with the character logged out, in the XI Forever Character Editor on this PC.', C.muted);
+    for _, row in ipairs(DESKTOP_ONLY) do
+        imgui.Spacing();
+        txt(row[1]);
+        wrapped(row[2], C.muted);
+    end
+end
+
 local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }, { 'bags', 'Bags', bagsTab },
                { 'spells', 'Spells', spellsTab }, { 'skills', 'Skills', skillsTab }, { 'quests', 'Quests', questsTab },
                { 'missions', 'Nation & missions', missionsTab }, { 'kis', 'Key items & titles', kisTab },
-               { 'unlocks', 'Points & unlocks', unlocksTab } };
+               { 'unlocks', 'Points & unlocks', unlocksTab }, { 'desktop', 'Desktop app only', desktopTab } };
 
 -------------------------------------------------------------------------------- the window
 local function header()

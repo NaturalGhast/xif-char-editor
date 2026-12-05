@@ -1,16 +1,21 @@
-# XI Forever Character Editor, in the game (early preview)
+# XI Forever Character Editor, in the game (preview)
 
-The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. It is in **phase 2**: it shows the character (jobs, levels, gil, level cap) and edits:
+The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. Version 1.0 has the desktop app's editing, tab for tab, as far as the server can change it while you play:
 
-- **Gil**, from 0 to 999,999,999.
-- **The level of the job you are on.** The server can only change that job's level while you play, so change jobs in the game first to edit another one. Experience in the level resets to 0. A level above the cap raises the cap with it.
-- **The level cap**, in the world's steps (50, 55, ... up to its `MAX_LEVEL`). Raising it counts its Limit Break quests as done, and needs a job at the old cap first, as in the game. Lowering it takes those quests back and brings the job you are on down to the new cap; it is refused while another job is above it.
-- **Items into the inventory**, from an item browser:
-  - **Categories** as the auction house has them (Weapons, Armor, Scrolls, Medicines, Furnishing, Materials, Food, Crystals, Others, and their sub-menus), from the world's `server\sql\item_basic.sql`. Gear the auction house doesn't sell is filed by its slot or weapon skill.
-  - **Filters:** a name search, a job (gear only), a highest level, My job & level, hide Rare, hide Ex, and only what can be given. Sort by name or level. Hover an item for its in-game description.
-  - The server checks every item again from the world's item list: no gil or other currency, no linkshells, no gear above the world's level cap, one of a Rare item at most, and enough free inventory slots, a stack per slot.
+- **Jobs:** the level of the job you are on, the level cap in the world's steps (with its Limit Break quests), unlocking jobs and support jobs, and changing main and support job.
+- **Items & Gil:** gil, and an item browser with the auction house's categories, filters (name, job, level, Rare, Ex) and sorting. Items go into the inventory or any open bag, or to your **delivery box** as mail from a sender you name.
+- **Bags:** what each bag holds, removing items, and **Collect all** for the delivery box.
+- **Spells:** learn or forget spells of the world's era, one at a time or all a job can learn.
+- **Skills:** combat and magic skills up to the cap of your job and level, crafts with their ranks and the world's specialization rule, and the weapon skills quests teach.
+- **Quests:** every quest log of the era, set to not started, active or complete (a quest that unlocks a job, support jobs or a level cap does that too).
+- **Nation & missions:** allegiance, the missions done in each log (with their titles and nation rank), and fame.
+- **Key items & titles:** give or take key items; earn titles and pick the one shown.
+- **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals, Home Points, Survival Guides) and automaton attachments.
+- **Desktop app only:** what the server can't change while you play, and so only the desktop app does: name, race, face and size; other jobs' levels and locking a job again; single merit upgrades; one delivery at a time and mailing gil; closing warps and locking attachments; taking back a quest that unlocked a job; backups.
 
-The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, and an error stops the rest so you can fix it or take it off. Level edits are refused in a fight and while your level is synced or restricted.
+The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, with the desktop app's rules, and an error stops the rest so you can fix it or take it off. When a change breaks a game rule that the desktop app lets you bypass (a second Rare item, a job unlocked without its quest...), it waits with a **Bypass** button. Level edits are refused in a fight and while your level is synced or restricted.
+
+The window reads the world's own lists from the `server` folder next to Ashita (items, spells, quests, key items, titles), so names match the world you play.
 
 ## Only your own world, on this PC
 

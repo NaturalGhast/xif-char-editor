@@ -117,6 +117,7 @@ class ServerModuleTests(unittest.TestCase):
                 function p:getObjType() return 1 end
                 function p:getCharVar(name) if name == 'COOP_GUEST' and self.guest then return 1 end return 0 end
                 function p:getName() return 'Adventurer' end
+                function p:getID() return 21828 end
                 function p:getMainJob() return self.main end
                 function p:getMainLvl() return self.levels[self.main] end
                 function p:getSubJob() return 5 end
@@ -624,6 +625,34 @@ class ServerModuleTests(unittest.TestCase):
         self.assertIn("xifedit:hp|33", said)
         self.assertEqual(said[-1], "xifedit:end|query")
 
+    def test_delivery_send_and_collect_all(self):
+        self.lua.execute("""
+            mailed = {}
+            SendItemToDeliveryBox = function(who, id, qty, sender)
+                mailed[#mailed + 1] = who .. ':' .. id .. ':' .. qty .. ':' .. sender
+                return 0
+            end
+            DeliveryTakeAll = function(charId) return 3, 2, 'full' end""")
+        p = self.player()
+        said = self.run_cmd("deliver 4096 30 from:Old_Mog", player=p)
+        self.assertEqual(said[0], "xifedit:done|30 x fire crystal sent to the delivery box, from Old Mog (3 stacks). "
+                                  "Collect it at a moogle, or with Collect all.")
+        self.assertEqual(list(self.lua.globals().mailed.values()),
+                         ["Adventurer:4096:12:Old Mog", "Adventurer:4096:12:Old Mog", "Adventurer:4096:6:Old Mog"])
+        self.assertIn("from Moogle.", self.run_cmd("deliver 4112 1 from:", player=p)[0])
+        self.assertTrue(self.run_cmd("deliver 4112 1 from:Bad!name", player=p)[0].startswith("xifedit:error|A sender's name"))
+        self.assertTrue(self.run_cmd("deliver gil 500 from:Moogle", player=p)[0].startswith("xifedit:error|Gil can't be mailed"))
+        self.assertTrue(self.run_cmd("deliver 513 1 from:Moogle", player=p)[0].startswith("xifedit:error|linkshell can't be sent"))
+        self.assertTrue(self.run_cmd("deliver 9091 2 from:Moogle", player=p)[0].startswith("xifedit:need|broken lu shangs fishing rod +1 is Rare"))
+        self.assertIn("It is Ex", self.joined(self.run_cmd("deliver 9091 1 from:Moogle", player=p)))
+        self.assertTrue(self.run_cmd("deliver 4096 1201 from:Moogle", player=p)[0].startswith("xifedit:error|That's 101 stacks"))
+        self.assertEqual(self.run_cmd("collect", player=p)[0],
+                         "xifedit:done|Took 3 items from the delivery box into the inventory. The inventory is full: 2 still waiting.")
+        self.lua.execute("DeliveryTakeAll = function() return 0, 0, 'open' end")
+        self.assertEqual(self.run_cmd("collect", player=p)[0], "xifedit:error|Close the delivery box window first.")
+        self.lua.execute("SendItemToDeliveryBox = function() return 4 end")
+        self.assertTrue(self.run_cmd("deliver 4112 1 from:Moogle", player=p)[0].startswith("xifedit:error|The server would not post"))
+
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
         said = self.run_cmd("give 4096 1")
@@ -1023,6 +1052,23 @@ class AddonTests(unittest.TestCase):
         lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'rod'; typed['##xifedit_qty'] = 5")
         lua.execute("for i = 1, 20 do frame() end; frame({ 'Add##xifedit_add9091' }); frame({ 'Apply' })")
         self.assertEqual(self.sent(lua)[-1], "!xifedit give 9091 1 0")
+
+    def test_mail_an_item_and_collect_all(self):
+        lua = self.window()
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'fire'; typed['##xifedit_qty'] = 30")
+        lua.execute("for i = 1, 20 do frame() end; frame({ 'Delivery box (as mail)' }); typed['##xifedit_sender'] = 'Old Mog'; frame()")
+        lua.execute("frame({ 'Add##xifedit_add4096' }); frame()")
+        self.assertIn("1. Mail 30 x Fire Crystal to the delivery box, from Old Mog", list(lua.globals().drawn.values()))
+        lua.execute("typed['##xifedit_sender'] = 'Bad!'; frame()")
+        self.assertIn("1-15 letters, digits, spaces, ' or -", list(lua.globals().drawn.values()))
+        lua.execute("frame({ 'Bags' }); frame({ 'Collect all##xifedit_collect' }); frame()")
+        self.assertIn("2. Collect everything in the delivery box", list(lua.globals().drawn.values()))
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit deliver 4096 30 from:Old_Mog")
+        lua.execute("hear({ 'done|30 x fire crystal sent.' }); state()")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit collect")
+        lua.execute("frame({ 'Desktop app only' }); frame()")
+        self.assertIn("Name, race, face and size", list(lua.globals().drawn.values()))
 
     def test_a_window_error_does_not_unload_the_addon(self):
         lua = self.window()
