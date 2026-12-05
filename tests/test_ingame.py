@@ -320,54 +320,91 @@ class AddonTests(unittest.TestCase):
             sent, typed = self.open_window(self.load_addon(cmd))
             self.assertEqual((sent, typed), ([], []), cmd)
 
-    def test_split_answer_is_joined_in_the_window(self):
-        lua = self.load_addon('xiloader.exe --server 127.0.0.1')
-        lua.execute("""
-            drawn = {}
-            local imgui = package.loaded['imgui']
-            setmetatable(imgui, { __index = function(t, k)
-                return function(a, b) if k == 'Begin' then return true end
-                    if k:match('^Text') then drawn[#drawn + 1] = type(a) == 'string' and a or b end return false end
-            end })
-            for _, m in ipairs({ 'xifedit:hello|0.4|private', 'xifedit:char|A|BLM|5|-|0|10|50', 'xifedit:jobs|BLM=5',
-                                 'xifedit:rules|75|50,55|999999999', 'xifedit:error|Breaking the limit needs',
-                                 'xifedit:more|a job first.', 'xifedit:end|state' }) do
-                fire('text_in', { message = m })
-            end
-            fire('command', { command = '/xifedit' })
-            fire('d3d_present')
-        """)
-        self.assertIn("Breaking the limit needs a job first.", list(lua.globals().drawn.values()))
-
-    def test_give_an_item_from_the_window(self):
-        """Type a name, pick the result, Give, Yes: the server is asked for exactly that item and quantity."""
+    # ---- the window, clicked through with a stand-in ImGui
+    def window(self):
+        """A local game with the window open and a character on screen; `click` lists the buttons to press next frame
+        (label starts), `typed` what the boxes hold, `drawn` every text drawn in the last frame."""
         lua = self.load_addon('xiloader.exe --server 127.0.0.1')
         lua.execute("""
             local items = { [4096] = { Name = { 'Fire Crystal' }, StackSize = 12, Flags = 0 },
-                            [4112] = { Name = { 'Potion' }, StackSize = 12, Flags = 0 } }
+                            [4112] = { Name = { 'Potion' }, StackSize = 12, Flags = 0 },
+                            [9091] = { Name = { 'Rare Rod' }, StackSize = 1, Flags = 0xC000 } }
             AshitaCore.GetResourceManager = function() return { GetItemById = function(self, id) return items[id] end } end
-            click = {}                                    -- the buttons to press this frame (by label start)
+            click, typed, drawn = {}, {}, {}
             setmetatable(package.loaded['imgui'], { __index = function(t, k)
                 return function(a, b)
-                    if k == 'Begin' or k == 'BeginChild' then return true end
-                    if k == 'InputText' then b[1] = 'fire' return true end
-                    if k == 'Selectable' then return a:find('^Fire Crystal') ~= nil end
-                    if k == 'Button' then for _, c in ipairs(click) do if a:find('^' .. c) then return true end end end
+                    if k == 'Begin' or k == 'BeginChild' or k == 'BeginTable' then return true end
+                    if k == 'Text' or k == 'TextWrapped' then drawn[#drawn + 1] = a end
+                    if k == 'TextColored' then drawn[#drawn + 1] = b end
+                    if (k == 'InputText' or k == 'InputInt') and typed[a] ~= nil then
+                        if b[1] ~= typed[a] then b[1] = typed[a] return true end
+                        return false
+                    end
+                    if k == 'Button' or k == 'SmallButton' then
+                        for _, c in ipairs(click) do if a:find(c, 1, true) == 1 then return true end end
+                    end
                     return false
                 end
             end })
-            for _, m in ipairs({ 'xifedit:hello|0.5|private', 'xifedit:char|A|BLM|5|-|0|10|50', 'xifedit:jobs|BLM=5',
-                                 'xifedit:rules|75|50,55|999999999', 'xifedit:end|state' }) do
-                fire('text_in', { message = m })
-            end
+            function frame(buttons) click = buttons or {} drawn = {} fire('d3d_present') click = {} end
+            function hear(lines) for _, m in ipairs(lines) do fire('text_in', { message = 'xifedit:' .. m }) end end
+            function state(gil, lvl) hear({ 'char|A|BLM|' .. (lvl or 5) .. '|-|0|' .. (gil or 10) .. '|50', 'jobs|BLM=' .. (lvl or 5),
+                                            'rules|75|50,55,60|999999999', 'end|state' }) end
             fire('command', { command = '/xifedit' })
-            for i = 1, 20 do fire('d3d_present') end   -- the item list is read over a few frames
-            click = { 'A stack', 'Give' }
-            fire('d3d_present')
-            click = { 'Yes' }
-            fire('d3d_present')
+            hear({ 'hello|0.5|private' })
+            state()
         """)
-        self.assertEqual(list(lua.globals().sent.values())[-1], "!xifedit give 4096 12")
+        return lua
+
+    def sent(self, lua):
+        return list(lua.globals().sent.values())
+
+    def test_give_an_item_through_pending_changes(self):
+        lua = self.window()
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'fire'; typed['##xifedit_qty'] = 12")
+        lua.execute("for i = 1, 20 do frame() end")                 # the item list is read over a few frames
+        lua.execute("frame({ 'Add##xifedit_add4096' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit state")      # nothing sent yet: it waits in Pending changes
+        lua.execute("frame()")
+        self.assertIn("Give 12 x Fire Crystal -> Inventory", list(lua.globals().drawn.values()))
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit give 4096 12")
+        lua.execute("hear({ 'done|12 x fire crystal put in the inventory.' }); state(); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("12 x fire crystal put in the inventory.", drawn)
+        self.assertNotIn("Give 12 x Fire Crystal -> Inventory", drawn)
+
+    def test_apply_sends_top_to_bottom_and_an_error_stops_the_rest(self):
+        lua = self.window()
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_gil'] = 5000; frame()")
+        lua.execute("frame({ 'Jobs' }); typed['##xifedit_level'] = 9; frame()")
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit gil 5000")
+        lua.execute("hear({ 'done|Gil 10 -> 5,000.' }); state(5000)")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit level 9")      # the next one goes by itself
+        lua.execute("typed['##xifedit_gil'] = nil; typed['##xifedit_level'] = nil")
+
+        lua = self.window()                                           # and with an error on the first
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_gil'] = 5000; frame()")
+        lua.execute("frame({ 'Jobs' }); typed['##xifedit_level'] = 9; frame(); frame({ 'Apply' })")
+        lua.execute("hear({ 'error|Gil goes from 0 to 999,999,999.', 'more|(really)' }); state()")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit gil 5000")      # the level change was not sent
+        lua.execute("frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("Gil goes from 0 to 999,999,999. (really)", drawn)
+        self.assertIn("BLM -> level 9", drawn)                       # still pending
+
+    def test_rare_item_is_queued_as_one(self):
+        lua = self.window()
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'rod'; typed['##xifedit_qty'] = 5")
+        lua.execute("for i = 1, 20 do frame() end; frame({ 'Add##xifedit_add9091' }); frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit give 9091 1")
+
+    def test_a_window_error_does_not_unload_the_addon(self):
+        lua = self.window()
+        lua.execute("package.loaded['imgui'].TableSetupColumn = function() error('boom') end; frame()")
+        lua.execute("package.loaded['imgui'].TableSetupColumn = nil; frame()")       # and it draws again after
+        self.assertIn("Jobs", list(lua.globals().drawn.values()))
 
     def test_answers_from_a_remote_game_are_ignored_but_hidden(self):
         lua = self.load_addon('xiloader.exe --server 10.0.0.5')

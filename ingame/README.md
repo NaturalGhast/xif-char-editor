@@ -7,7 +7,7 @@ The character editor as a window inside the game, for **XI: Forever Offline only
 - **The level cap**, in the world's steps (50, 55, ... up to its `MAX_LEVEL`). Raising it counts its Limit Break quests as done, and needs a job at the old cap first, as in the game. Lowering it takes those quests back and brings the job you are on down to the new cap; it is refused while another job is above it.
 - **Items into the inventory.** Search by name (the game's own item names on this PC), pick one, choose how many, and Give. The server checks again from the world's item list (`server\sql\item_basic.sql`): no gil or other currency, no linkshells, no gear above the world's level cap, one of a Rare item at most, and enough free inventory slots, a stack per slot.
 
-Each edit asks Yes / No first, and the server checks it again before it changes anything. Level edits are refused in a fight and while your level is synced or restricted.
+The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, and an error stops the rest so you can fix it or take it off. Level edits are refused in a fight and while your level is synced or restricted.
 
 ## Only your own world, on this PC
 
