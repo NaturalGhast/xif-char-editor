@@ -469,7 +469,7 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(s["delivery_unreadable"], 3)
             self.assertEqual(s["delivery_gil"], [2, 3500])
             # repairing renumbers what waits from 8, in order; the one shown stays where it is
-            self.svc.apply(self.char, [{"op": "delivery_renumber"}])
+            r = self.svc.apply(self.char, [{"op": "delivery_renumber"}])
             s = self.svc.state(self.char)
             self.assertEqual([(d["slot"], d["item"]) for d in s["delivery"]], [(0, 4524), (8, 65535), (9, 65535), (10, 4494)])
             self.assertEqual(s["delivery_unreadable"], 0)
@@ -482,8 +482,35 @@ class EditorTests(unittest.TestCase):
             # taking one out (by the slot the page saw) also closes the numbers up
             self.svc.apply(self.char, [{"op": "delivery_remove", "slot": 0}])
             self.assertEqual([d["slot"] for d in self.svc.state(self.char)["delivery"]], [8])
+            # restoring the backup from before the repair puts the rows back, but numbered so the server reads them
+            self.svc.restore(self.char, os.path.basename(r["backup"]))
+            s = self.svc.state(self.char)
+            self.assertEqual([(d["slot"], d["item"]) for d in s["delivery"]], [(0, 4524), (8, 65535), (9, 65535), (10, 4494)])
+            self.assertEqual(s["delivery_unreadable"], 0)
         finally:
             self._clear_delivery()
+
+    def test_delivery_send_stops_at_255(self):
+        """Sending can't number a delivery past 255 either: the box takes what fits, counting what this batch sends."""
+        self._clear_delivery()
+        try:
+            conn = self.svc.db.connect()
+            conn.cursor().executemany(
+                "INSERT INTO delivery_box (charid, charname, box, slot, itemid, itemsubid, quantity, senderid, sender) "
+                "VALUES (?, ?, 1, 0, 65535, 0, 10, 0, 'AH-Jeuno')", [(self.char, self.name)] * 245)   # slots 8 .. 252
+            conn.commit()
+            conn.close()
+            gil = {"op": "delivery_send", "item": "gil", "qty": 1}
+            self.assertFalse(self.plan(gil, gil, gil)["errors"])
+            p = self.plan(gil, gil, gil, gil)
+            self.assertIn("no room", p["errors"][0]["text"])
+            p = self.plan({"op": "delivery_send", "item": 4116, "qty": 100})                # Hi-Potions: 4 stacks or more
+            self.assertIn("room for 3", p["errors"][0]["text"])
+        finally:
+            self._clear_delivery()
+
+    def test_merit_points_fit_one_byte(self):
+        self.assertLessEqual(self.svc.rules.max_merit_points, 255)
 
     def test_refused_edit_writes_nothing(self):
         with self.assertRaises(EditorError):

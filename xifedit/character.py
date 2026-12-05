@@ -1092,6 +1092,7 @@ class Editor:
         if str(itemid).lower() in ("gil", str(R.GIL_ITEM)):
             if not 1 <= qty <= R.GIL_MAX:
                 raise EditError(f"Send 1 to {R.GIL_MAX:,} gil.")
+            self._delivery_fits(1)
             c.delivery.append({"box": R.DELIVERY_IN, "slot": None, "item": R.GIL_ITEM, "qty": qty, "senderid": 0,
                                "sender": sender, "extra": None, "new": True})
             self.change(f"{qty:,} gil sent to the delivery box, from {sender}.")
@@ -1118,6 +1119,7 @@ class Editor:
             stacks = -(-qty // stack)
             if stacks > R.DELIVERY_MAX_STACKS:
                 raise EditError(f"That's {stacks} stacks of {name}: send at most {R.DELIVERY_MAX_STACKS} at a time.")
+            self._delivery_fits(stacks)
             charges = self.cat.charges.get(item["id"])
             left = qty
             while left > 0:
@@ -1168,6 +1170,20 @@ class Editor:
             self.auto(f"The {len(waiting)} item{'s' if len(waiting) != 1 else ''} waiting in the delivery box renumbered "
                       f"from {R.DELIVERY_SHOWN} up (the server can read only up to {R.DELIVERY_SLOT_MAX}).")
         return moved, len(waiting)
+
+    def _delivery_fits(self, rows):
+        """Refuses a send that would number a delivery past what the server reads. Its trigger puts each new row one
+        past the highest (8 at the least), after the editor's renumbering and removals are written."""
+        incoming = [d for d in self.c.delivery if d["box"] == R.DELIVERY_IN]
+        top = max([R.DELIVERY_SHOWN - 1] + [d["slot"] for d in incoming if not d.get("new")])
+        room = R.DELIVERY_SLOT_MAX - top - sum(1 for d in incoming if d.get("new"))
+        if rows > room:
+            if room <= 0:
+                raise EditError(f"The delivery box has no room left: the server reads its numbers only up to "
+                                f"{R.DELIVERY_SLOT_MAX}. Collect the auction gil or take items out first.")
+            raise EditError(f"That's {rows} deliveries, and the box has room for {room} more (the server reads its "
+                            f"numbers only up to {R.DELIVERY_SLOT_MAX}). Send less, or collect the auction gil or take "
+                            f"items out first.")
 
     def _delivery_still_too_many(self):
         last = max((d["slot"] for d in self.c.delivery if d["box"] == R.DELIVERY_IN and not d.get("new")), default=0)

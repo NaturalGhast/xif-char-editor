@@ -174,9 +174,14 @@ class Database:
                              r["received"], r["sent"]))
                 cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot < 30000",
                             (30000 + n, int(charid), r["box"]))      # the row just put in (the others are all 30000+)
+            # what waits behind the 8 shown goes back in its order, numbered from 8 up: a backup from before the
+            # repair may hold numbers past 255, which the server can't read
+            waiting = sorted((n for n, r in enumerate(rows) if r["box"] == 1 and r["slot"] >= 8), key=lambda n: rows[n]["slot"])
+            final = {n: r["slot"] for n, r in enumerate(rows)}
+            final.update({n: 8 + i for i, n in enumerate(waiting)})
             for n, r in enumerate(rows):
                 cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot = ?",
-                            (r["slot"], int(charid), r["box"], 30000 + n))
+                            (final[n], int(charid), r["box"], 30000 + n))
             conn.commit()
         except Exception:
             conn.rollback()

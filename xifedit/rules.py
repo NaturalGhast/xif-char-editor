@@ -334,7 +334,7 @@ class Rules:
                 j.upper() in JOBS and self.job_in_era(JOBS.index(j.upper()) + 1) for j in m["jobs"]))]
             if c["max"] > 0 and rows:
                 self.merit_categories.append({**c, "merits": rows, "job": JOBS.index(job) + 1 if job else None})
-        self.max_merit_points = _setting(mapset, "MAX_MERIT_POINTS", 30)
+        self.max_merit_points = min(255, _setting(mapset, "MAX_MERIT_POINTS", 30))   # char_exp.merits: read as one byte
         self.ki_categories = G.key_item_categories(scripts, self.key_items)
         text = _read(os.path.join(scripts, "globals", "expeditionary_force.lua"))
         block = re.search(r"local regionKITable\s*=\s*\{(.*?)\}", text, re.S)
