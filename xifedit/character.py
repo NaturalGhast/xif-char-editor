@@ -74,6 +74,118 @@ class Catalog:
         return out
 
 
+    # -- the item browser: every item of the world, filed under the auction house's menus --
+    def browser(self, conn):
+        if getattr(self, "_browser", None) is None:
+            cur = conn.cursor()
+            cur.execute("SELECT b.itemid, b.name, b.stackSize, b.flags, b.type, b.aH, e.level, e.jobs, e.slot, e.shieldSize, "
+                        "w.skill FROM item_basic b LEFT JOIN item_equipment e ON e.itemId = b.itemid "
+                        "LEFT JOIN item_weapon w ON w.itemId = b.itemid WHERE b.itemid < 65535")
+            names = self.rules.ah_names
+            items = []
+            for itemid, name, stack, flags, typ, ah, level, jobs, slots, shield, skill in cur.fetchall():
+                flags, level = int(flags or 0), int(level or 0)
+                pretty = R.pretty(name)
+                items.append({
+                    "id": int(itemid), "name": pretty, "lower": pretty.lower(), "stack": max(1, int(stack or 1)),
+                    "rare": bool(flags & R.ITEM_FLAG_RARE), "ex": bool(flags & R.ITEM_FLAG_EX), "level": level,
+                    "jobs": int(jobs or 0),
+                    "cat": item_category(names, int(ah or 0), int(slots or 0), int(skill or 0), int(shield or 0)),
+                    "blocked": item_refusal(self.rules, {"id": int(itemid), "flags": flags, "type": int(typ or 0),
+                                                         "level": level or None})})
+            conn.rollback()
+            self._browser = {"items": items, "tree": item_tree(items)}
+        return self._browser
+
+    def browse_items(self, conn, f, limit=250):
+        """The items a browser filter shows: f has cat, group, q, job (1-22), max_level, hide_rare, hide_ex, giveable
+        and sort ("name" or "level"). Returns the first `limit`, the count and the category tree."""
+        data = self.browser(conn)
+        words = str(f.get("q") or "").lower().split()
+        cat, group = f.get("cat") or None, f.get("group") or None
+        job = int(f.get("job") or 0)
+        job_bit = 1 << (job - 1) if job > 0 else 0
+        top = int(f.get("max_level") or 0)
+        on = lambda k: str(f.get(k) or "").lower() in ("1", "true", "on")    # noqa: E731 (query strings)
+        hide_rare, hide_ex, giveable = on("hide_rare"), on("hide_ex"), on("giveable")
+        out = []
+        for it in data["items"]:
+            if cat and it["cat"] != cat:
+                continue
+            if group and not (it["cat"] == group or it["cat"].startswith(group + "->")):
+                continue
+            if job_bit and it["jobs"] and not it["jobs"] & job_bit:           # (gear only: other items fit any job)
+                continue
+            if top and it["level"] > top:
+                continue
+            if (hide_rare and it["rare"]) or (hide_ex and it["ex"]) or (giveable and it["blocked"]):
+                continue
+            if any(w not in it["lower"] for w in words):
+                continue
+            out.append(it)
+        if f.get("sort") == "level":
+            out.sort(key=lambda it: (it["level"], it["lower"]))
+        else:
+            out.sort(key=lambda it: it["lower"])
+        era_jobs = [j for j in range(1, len(R.JOBS) + 1) if self.rules.job_in_era(j)]
+        shown = [{k: it[k] for k in ("id", "name", "stack", "rare", "ex", "level", "blocked")} |
+                 {"jobs": jobs_text(it["jobs"], era_jobs)} for it in out[:limit]]
+        return {"total": len(out), "all": len(data["items"]), "items": shown, "tree": data["tree"]}
+
+
+# where gear goes when the auction house doesn't sell it: by weapon skill, then by equipment slot
+SKILL_CAT = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, 11: 11, 12: 12, 25: 13, 26: 13, 27: 15,
+             41: 14, 42: 14, 45: 14, 48: 47}
+SLOT_CAT = ((0x0010, 17), (0x0020, 18), (0x0040, 19), (0x0080, 20), (0x0100, 21), (0x0200, 22), (0x0400, 23),
+            (0x1800, 24), (0x6000, 25), (0x8000, 26), (0x0008, 15))
+OTHER_CAT = "Others->Not sold at auction"
+GROUP_ORDER = ("Weapons", "Armor", "Scrolls", "Medicines", "Furnishing", "Materials", "Food", "Crystals", "Others")
+
+
+def item_category(names, ah, slots, skill, shield):
+    """The auction house menu an item is listed under ("Weapons->Sword"); gear it doesn't sell by skill or slot."""
+    if ah in names:
+        return names[ah]
+    if slots:
+        if slots & 0x0007:
+            if slots & 0x0003 == 0x0002 and shield > 0:
+                return names.get(16, "Armor->Shield")
+            if slots & 0x0003 == 0x0002 and not skill:
+                return names.get(62, "Weapons->Ammo&Misc->Grips")
+            if SKILL_CAT.get(skill) in names:
+                return names[SKILL_CAT[skill]]
+        for bit, c in SLOT_CAT:
+            if slots & bit and c in names:
+                return names[c]
+    return OTHER_CAT
+
+
+def item_tree(items):
+    """The menus with their counts: [{name, count, cats: [{key, label, count}]}], in the auction house's order."""
+    groups = {}
+    for it in items:
+        top, _, rest = it["cat"].partition("->")
+        g = groups.setdefault(top, {"name": top, "count": 0, "cats": {}})
+        g["count"] += 1
+        if rest:
+            c = g["cats"].setdefault(it["cat"], {"key": it["cat"], "label": rest.replace("->", ": ").replace("&", " & "),
+                                                 "count": 0})
+            c["count"] += 1
+    rank = {n: i for i, n in enumerate(GROUP_ORDER)}
+    out = sorted(groups.values(), key=lambda g: (rank.get(g["name"], 99), g["name"]))
+    return [{**g, "cats": sorted(g["cats"].values(), key=lambda c: c["label"])} for g in out]
+
+
+def jobs_text(mask, era_jobs):
+    """"All jobs", "12 jobs" or "WAR PLD DRK" for an equipment jobs mask (bit 0 = WAR)."""
+    if not mask:
+        return ""
+    held = [R.JOBS[j - 1] for j in era_jobs if mask & (1 << (j - 1))]
+    if len(held) == len(era_jobs):
+        return "All jobs"
+    return f"{len(held)} jobs" if len(held) > 6 else " ".join(held)
+
+
 def item_refusal(rules, item):
     """Why an item can't be given (None = it can)."""
     if item["id"] == R.GIL_ITEM or item["type"] == R.ITEM_TYPE_CURRENCY:

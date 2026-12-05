@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '1.0';
+addon.version = '2.0.0';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -2462,6 +2462,10 @@ local function header()
     if S.isLocal then
         addPill(S.refused and 'Refused' or (S.server and 'Your world on this PC' or (S.status or 'Not asked yet')),
                 S.refused and 'bad' or (S.server and 'ok' or 'warn'));
+        if S.server and S.server.version and S.server.version ~= addon.version then
+            -- the two halves come as one version: an older world half misses what this add-on asks for
+            addPill('World has v' .. S.server.version .. ': restart the world', 'warn');
+        end
         if S.char then
             addPill(string.format('%s  %s%d/%s%d  -  cap %d', S.char.name, S.char.main, S.char.mlvl,
                 S.char.sub ~= '-' and S.char.sub or '', S.char.slvl, S.char.cap));

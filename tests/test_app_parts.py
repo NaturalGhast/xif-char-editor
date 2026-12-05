@@ -1,0 +1,165 @@
+"""Parts of the desktop app that need no database: the item browser's filing, and the in-game add-on's installer
+(run against a made-up XI Forever Offline folder in a temp directory, never the real one).
+
+    .venv\\Scripts\\python.exe -m unittest tests.test_app_parts -v
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from xifedit import gamedata as G  # noqa: E402
+from xifedit.character import OTHER_CAT, item_category, item_tree, jobs_text  # noqa: E402
+from xifedit.db import EditorError  # noqa: E402
+from xifedit.ingame import Install, bundled_dir  # noqa: E402
+
+NAMES = {1: "Weapons->H2h", 3: "Weapons->Sword", 16: "Armor->Shield", 62: "Weapons->Ammo&Misc->Grips",
+         18: "Armor->Body", 33: "Medicines"}
+
+
+class ItemBrowserTests(unittest.TestCase):
+    def test_auction_menu_wins(self):
+        self.assertEqual(item_category(NAMES, 33, 0, 0, 0), "Medicines")
+
+    def test_unsold_gear_is_filed_by_skill_slot_or_shield(self):
+        self.assertEqual(item_category(NAMES, 0, 0x0001, 3, 0), "Weapons->Sword")         # main hand, sword skill
+        self.assertEqual(item_category(NAMES, 0, 0x0002, 0, 2), "Armor->Shield")          # sub slot with a shield size
+        self.assertEqual(item_category(NAMES, 0, 0x0002, 0, 0), "Weapons->Ammo&Misc->Grips")
+        self.assertEqual(item_category(NAMES, 0, 0x0020, 0, 0), "Armor->Body")
+        self.assertEqual(item_category(NAMES, 0, 0, 0, 0), OTHER_CAT)
+
+    def test_tree_counts_and_order(self):
+        items = [{"cat": "Medicines"}, {"cat": "Weapons->Sword"}, {"cat": "Weapons->Sword"}, {"cat": "Weapons->Ammo&Misc->Grips"}]
+        tree = item_tree(items)
+        self.assertEqual([g["name"] for g in tree], ["Weapons", "Medicines"])
+        self.assertEqual(tree[0]["count"], 3)
+        self.assertEqual([(c["label"], c["count"]) for c in tree[0]["cats"]], [("Ammo & Misc: Grips", 1), ("Sword", 2)])
+        self.assertEqual(tree[1]["cats"], [])
+
+    def test_jobs_text(self):
+        era = list(range(1, 23))
+        self.assertEqual(jobs_text(0, era), "")
+        self.assertEqual(jobs_text((1 << 22) - 1, era), "All jobs")
+        self.assertEqual(jobs_text(0b101, era), "WAR WHM")
+        self.assertEqual(jobs_text(0b1111111, era), "7 jobs")
+
+    def test_menu_names_from_the_servers_sql(self):
+        tmp = tempfile.mkdtemp(prefix="xifedit-sql-")
+        self.addCleanup(shutil.rmtree, tmp)
+        os.makedirs(os.path.join(tmp, "sql"))
+        with open(os.path.join(tmp, "sql", "item_basic.sql"), "w", encoding="utf-8") as handle:
+            handle.write("SET @H2H = 1; -- Weapons->H2h\nSET @UNUSED = 2; -- (Unused)\nSET @SWORD = 3; -- Weapons->Sword\n"
+                         "SET @GENERAL_TYPE = 4; -- not a menu\nSET @LATE = 5; -- Too late\n")
+        self.assertEqual(G.ah_categories(tmp), {1: "Weapons->H2h", 3: "Weapons->Sword"})
+
+
+class InstallTests(unittest.TestCase):
+    """The one-click install, into a fake kit: <kit>\\Ashita and <kit>\\server, with a launcher-style script."""
+
+    SCRIPT = "# Managed by the XI: Forever Offline launcher (Addons tab).\n/load addons\n/addon load distance\n/wait 3\n"
+
+    def setUp(self):
+        self.kit = tempfile.mkdtemp(prefix="xifedit-kit-")
+        self.addCleanup(shutil.rmtree, self.kit)
+        for d in (r"Ashita\scripts", r"Ashita\config\boot", r"Ashita\addons", r"server\modules\custom"):
+            os.makedirs(os.path.join(self.kit, d))
+        self.script = os.path.join(self.kit, r"Ashita\scripts\xiforever.txt")
+        with open(self.script, "w", encoding="utf-8") as handle:
+            handle.write(self.SCRIPT)
+        with open(os.path.join(self.kit, r"Ashita\config\boot\xiforever.ini"), "w", encoding="utf-8") as handle:
+            handle.write("[ashita.boot]\nscript      = xiforever.txt\n")
+        self.inst = Install(self.kit)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_bundled_files_and_versions(self):
+        st = self.inst.status()
+        self.assertTrue(os.path.isdir(bundled_dir()))
+        self.assertTrue(st["kit_ok"])
+        self.assertEqual(st["bundled"]["server"], st["bundled"]["addon"])     # the two halves ship as one version
+        self.assertEqual(st["installed"], {"server": None, "addon": None})
+        self.assertFalse(st["current"])
+        self.assertEqual(st["script"], "xiforever.txt")
+        self.assertFalse(st["autoload"])
+
+    def test_install_update_and_remove(self):
+        self.inst.install()
+        st = self.inst.status(map_running=True)
+        self.assertTrue(st["current"])
+        self.assertTrue(st["autoload"])
+        self.assertTrue(st["map_running"])
+        self.assertTrue(os.path.isfile(os.path.join(self.kit, r"server\modules\custom\late\xifedit.lua")))
+        self.assertTrue(os.path.isfile(os.path.join(self.kit, r"Ashita\addons\xifedit\xifedit.lua")))
+        lines = self.read(self.script).splitlines()
+        self.assertEqual(lines[:4], self.SCRIPT.splitlines())                 # the launcher's lines are kept as they were
+        self.assertEqual(lines[4:], ["/addon load xifedit"])
+
+        self.inst.install()                                                   # again: still one line
+        self.assertEqual(self.read(self.script).count("/addon load xifedit"), 1)
+
+        keep = os.path.join(self.kit, r"Ashita\addons\xifedit\notes.txt")      # something of the player's own
+        with open(keep, "w") as handle:
+            handle.write("mine")
+        self.inst.uninstall()
+        st = self.inst.status()
+        self.assertEqual(st["installed"], {"server": None, "addon": None})
+        self.assertFalse(st["autoload"])
+        self.assertEqual(self.read(self.script), self.SCRIPT)
+        self.assertTrue(os.path.isfile(keep))                                 # only the add-on's own files go
+
+    def test_install_without_autoload_and_toggle(self):
+        self.inst.install(autoload=False)
+        self.assertFalse(self.inst.status()["autoload"])
+        self.inst.set_autoload(True)
+        self.assertTrue(self.inst.status()["autoload"])
+        self.inst.set_autoload(False)
+        self.assertEqual(self.read(self.script), self.SCRIPT)
+
+    def test_commented_line_is_left_alone(self):
+        with open(self.script, "a", encoding="utf-8") as handle:
+            handle.write("# /addon load xifedit\n")
+        self.assertFalse(self.inst.status()["autoload"])
+        self.inst.set_autoload(True)
+        text = self.read(self.script)
+        self.assertIn("# /addon load xifedit\n", text)
+        self.assertTrue(text.rstrip().endswith("\n/addon load xifedit"))
+
+    def test_addons_plugin_added_when_missing(self):
+        with open(self.script, "w", encoding="utf-8") as handle:
+            handle.write("/wait 3\n")
+        self.inst.set_autoload(True)
+        self.assertEqual(self.read(self.script).splitlines(), ["/wait 3", "/load addons", "/addon load xifedit"])
+
+    def test_no_script_found(self):
+        os.remove(self.script)
+        st = self.inst.status()
+        self.assertIsNone(st["script"])
+        self.assertIsNone(st["autoload"])
+        self.inst.install()                                                   # the files still go in
+        self.assertIsNone(self.inst.status()["autoload"])
+        self.assertTrue(self.inst.status()["current"])
+        self.assertFalse(self.inst.set_autoload(True))
+
+    def test_script_key_cannot_point_outside_the_scripts_folder(self):
+        with open(os.path.join(self.kit, r"Ashita\config\boot\xiforever.ini"), "w", encoding="utf-8") as handle:
+            handle.write("[ashita.boot]\nscript = ..\\..\\elsewhere.txt\n")
+        self.assertEqual(self.inst.status()["script"], "xiforever.txt")       # falls back to the launcher's script
+
+    def test_refuses_a_folder_that_isnt_a_kit(self):
+        other = tempfile.mkdtemp(prefix="xifedit-notkit-")
+        self.addCleanup(shutil.rmtree, other)
+        inst = Install(other)
+        self.assertFalse(inst.status()["kit_ok"])
+        with self.assertRaises(EditorError):
+            inst.install()
+        self.assertEqual(os.listdir(other), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

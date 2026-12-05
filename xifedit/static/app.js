@@ -127,6 +127,25 @@ const meritInfo = (id) => { for (const cat of S.catalog.merit_categories) { cons
 const craftRank = (level) => S.catalog.craft_ranks[Math.max(0, Math.ceil(level / 10) - 1)] || "";
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 const spellName = (id) => S.catalog.spells.find((s) => s.id === id)?.name || id;
+// ---- the item browser (Items tab): filters live in S.ui.ib, the server filters the world's whole item list
+const IB_DEFAULT = { q: "", cat: null, group: null, job: 0, max_level: 0, hide_rare: false, hide_ex: false, giveable: true, sort: "name" };
+function ib() { return S.ui.ib || (S.ui.ib = { ...IB_DEFAULT, open: {} }); }
+async function browseItems(keepFocus) {
+  const f = ib(), ask = ++S.ui.ibAsk || (S.ui.ibAsk = 1);
+  const q = new URLSearchParams({ q: f.q, cat: f.cat || "", group: f.group || "", job: f.job, max_level: f.max_level,
+    hide_rare: f.hide_rare ? 1 : 0, hide_ex: f.hide_ex ? 1 : 0, giveable: f.giveable ? 1 : 0, sort: f.sort });
+  S.ui.ibLoading = true;
+  try {
+    const data = await api(`/api/items/browse?${q}`);
+    if (ask !== S.ui.ibAsk) return;                 // a newer filter is on its way
+    S.ui.ibData = data;
+  } catch (err) {
+    banner(esc(err.message), "bad");
+    S.ui.ibData = S.ui.ibData || { total: 0, all: 0, items: [], tree: [] };     // (no retry loop on every render)
+  } finally { S.ui.ibLoading = false; }
+  render();
+  if (keepFocus) { const i = $("#itemQ"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }
+}
 const kiName = (id) => S.catalog.key_items.find((s) => s.id === id)?.name || id;
 const titleName = (id) => S.catalog.titles.find((s) => s.id === id)?.name || id;
 const raceLabel = (id) => { const r = S.catalog.races.find((x) => x.id === id); return r ? `${r.race} ${r.gender}` : id; };
@@ -884,10 +903,23 @@ const TABS = {
           return `<div class="item ${rq ? "pending" : ""}"><span class="grow">${esc(it.name)}${it.qty > 1 ? ` × ${it.qty}` : ""} ${it.equipped ? '<span class="tag main">equipped</span>' : ""}</span>
             <button class="danger" data-rm="${b.id}:${it.slot}" data-label="${esc(it.name)}" ${rq ? "disabled" : ""}>Remove</button></div>`;
         }).join("")}</div>` : '<p class="muted small">empty</p>'}</div>`).join("");
-      const results = (ui.itemResults || []).map((it) => `<div class="item"><span class="grow">${esc(it.name)}
-          ${it.rare ? '<span class="tag">Rare</span>' : ""}${it.ex ? '<span class="tag">Ex</span>' : ""}${it.level ? `<span class="tag">Lv${it.level}</span>` : ""}
-          ${it.stack > 1 ? `<span class="muted small">stack ${it.stack}</span>` : ""}</span>
-          ${it.blocked ? `<span class="muted small">${esc(it.blocked)}</span>` : `<button data-add="${it.id}" data-label="${esc(it.name)}" data-rare="${it.rare ? 1 : 0}">Add</button>`}</div>`).join("");
+      const f = ib(), data = ui.ibData;
+      if (!data && !ui.ibLoading) browseItems();
+      const results = data ? data.items.map((it) => {
+        const sub = [it.level ? `Lv ${it.level}` : "", it.jobs, it.stack > 1 ? `stack ${it.stack}` : ""].filter(Boolean).join("  ·  ");
+        return `<div class="item"><span class="grow"><span class="${it.blocked ? "muted" : ""}">${esc(it.name)}</span>
+          ${it.rare ? '<span class="tag">Rare</span>' : ""}${it.ex ? '<span class="tag">Ex</span>' : ""}
+          ${sub ? `<br><span class="muted small">${esc(sub)}</span>` : ""}</span>
+          ${it.blocked ? `<span class="muted small">${esc(it.blocked)}</span>` : `<button data-add="${it.id}" data-label="${esc(it.name)}" data-rare="${it.rare ? 1 : 0}">Add</button>`}</div>`;
+      }).join("") : "";
+      const tree = data ? `<button class="cat ${!f.cat && !f.group ? "active" : ""}" data-ibgroup="">All items <span class="muted">(${num(data.all)})</span></button>` +
+        data.tree.map((g) => {
+          const open = f.open[g.name];
+          return `<button class="cat ${f.group === g.name && !f.cat ? "active" : ""}" data-ibgroup="${esc(g.name)}">${g.cats.length ? (open ? "▾" : "▸") : "&nbsp;"} ${esc(g.name)} <span class="muted">(${num(g.count)})</span></button>` +
+            (open ? g.cats.map((c) => `<button class="cat sub ${f.cat === c.key ? "active" : ""}" data-ibcat="${esc(c.key)}">${esc(c.label)} <span class="muted">(${num(c.count)})</span></button>`).join("") : "");
+        }).join("") : "";
+      const count = !data ? "Reading the item list…" : `${num(data.total)} item${data.total === 1 ? "" : "s"}${data.total > data.items.length
+        ? ` — the first ${data.items.length} shown; narrow it down with the filters` : ""}`;
       return `<h2>Items, Gil &amp; Points</h2>
         <div class="card"><div class="row"><label>Gil <input id="gilIn" type="number" min="0" max="999999999" style="width:150px" value="${gq ? gq.amount : s.gil}"></label>
           <span class="muted small">Gil is carried, not stored: it lives in the inventory only (0 – 999,999,999).</span></div></div>
@@ -897,14 +929,26 @@ const TABS = {
             return `<label>${esc(x.name)} <input type="number" min="0" max="${c.points_max}" style="width:110px" data-pt="${x.column}" value="${q ? q.amount : s.points[x.column]}">${q ? ' <span class="tag pend">pending</span>' : ""}</label>`; }).join("")}</div>`).join("")}
           <p class="muted small">Balances the game counts and spends (0 – ${num(c.points_max)}). Spending them still goes through the game's NPCs.</p></div>
         <div class="card"><h3>Give items</h3><div class="row">
-          <input id="itemQ" type="search" placeholder="search items (2+ letters)" value="${esc(ui.itemQ || "")}">
+          <input id="itemQ" type="search" placeholder="search by name" value="${esc(f.q)}">
           <label>Qty <input id="itemQty" type="number" min="1" value="${ui.itemQty || 1}"></label>
           <label>to <select id="itemBag">${s.bags.map((b) => `<option value="${b.id}" ${b.id === (ui.itemBag ?? 0) ? "selected" : ""}>${esc(b.name)} (${b.size - b.used} free)</option>`).join("")}
             <option value="delivery" ${ui.itemBag === "delivery" ? "selected" : ""}>Delivery box (as mail)</option></select></label>
           ${ui.itemBag === "delivery" ? `<label>from <input id="itemSender" maxlength="15" style="width:120px" value="${esc(ui.sender || "Moogle")}"></label>` : ""}</div>
-          <p class="muted small">Stacks fill up to the item's stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.
-            Sent to the delivery box, items arrive as mail from the name you give and are taken out in the game, at any Mog House or delivery moogle.</p>
-          ${results ? `<div class="list">${results}</div>` : ""}</div>
+          <div class="row">
+            <label>Job <select id="ibJob"><option value="0">Any</option>${c.jobs.map((j) => `<option value="${j.id}" ${f.job === j.id ? "selected" : ""}>${j.abbr}</option>`).join("")}</select></label>
+            <label>Up to level <input id="ibLvl" type="number" min="0" max="99" value="${f.max_level}"></label>
+            <button id="ibMine">My job &amp; level</button><button id="ibClear" class="ghost">Clear filters</button></div>
+          <div class="row">
+            <label><input type="checkbox" id="ibRare" ${f.hide_rare ? "checked" : ""}> Hide Rare</label>
+            <label><input type="checkbox" id="ibEx" ${f.hide_ex ? "checked" : ""}> Hide Ex</label>
+            <label><input type="checkbox" id="ibGive" ${f.giveable ? "checked" : ""}> Only what can be given</label>
+            <span class="muted small">Sort</span>
+            <button data-ibsort="name" class="${f.sort === "name" ? "on" : ""}">Name</button><button data-ibsort="level" class="${f.sort === "level" ? "on" : ""}">Level</button></div>
+          <div class="browser"><div class="cats">${tree}</div>
+            <div><p class="muted small" style="margin:0 0 6px">${count}</p>${results ? `<div class="list">${results}</div>` : ""}</div></div>
+          <p class="muted small">Categories are the auction house's; gear it doesn't sell is filed by its weapon skill or slot. Stacks fill up to the item's
+            stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.
+            Sent to the delivery box, items arrive as mail from the name you give and are taken out in the game, at any Mog House or delivery moogle.</p></div>
         ${deliveryCard()}
         <h3>Bags</h3><div class="grid2">${bags}</div>`;
     },
@@ -942,14 +986,27 @@ const TABS = {
         const v = parseInt($("#dGil", p).value, 10);
         if (v > 0) enqueue({ op: "delivery_send", item: "gil", qty: v, sender: S.ui.sender || "Moogle" });
       };
+      const f = ib();
       $("#itemQ", p).oninput = (e) => {
-        S.ui.itemQ = e.target.value;
+        f.q = e.target.value;
         clearTimeout(S.ui.it);
-        S.ui.it = setTimeout(async () => {
-          try { S.ui.itemResults = await api(`/api/items?q=${encodeURIComponent(S.ui.itemQ)}`); } catch (err) { banner(esc(err.message), "bad"); }
-          render(); const i = $("#itemQ"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
-        }, 250);
+        S.ui.it = setTimeout(() => browseItems(true), 250);
       };
+      const set = (k, v) => { f[k] = v; browseItems(); };
+      $("#ibJob", p).onchange = (e) => set("job", +e.target.value);
+      $("#ibLvl", p).onchange = (e) => set("max_level", Math.max(0, Math.min(99, parseInt(e.target.value, 10) || 0)));
+      $("#ibRare", p).onchange = (e) => set("hide_rare", e.target.checked);
+      $("#ibEx", p).onchange = (e) => set("hide_ex", e.target.checked);
+      $("#ibGive", p).onchange = (e) => set("giveable", e.target.checked);
+      $("#ibMine", p).onclick = () => { f.job = S.state.mjob; f.max_level = S.state.mlvl; browseItems(); };
+      $("#ibClear", p).onclick = () => { Object.assign(f, IB_DEFAULT, { open: f.open }); browseItems(); };
+      p.querySelectorAll("[data-ibsort]").forEach((b) => b.onclick = () => set("sort", b.dataset.ibsort));
+      p.querySelectorAll("[data-ibgroup]").forEach((b) => b.onclick = () => {
+        const g = b.dataset.ibgroup;
+        if (g) f.open[g] = !(f.group === g && !f.cat && f.open[g]);
+        f.group = g || null; f.cat = null; browseItems();
+      });
+      p.querySelectorAll("[data-ibcat]").forEach((b) => b.onclick = () => { f.cat = b.dataset.ibcat; f.group = null; browseItems(); });
       p.querySelectorAll("[data-add]").forEach((b) => b.onclick = () => {
         const qty = b.dataset.rare === "1" ? 1 : (S.ui.itemQty || 1);
         if (S.ui.itemBag === "delivery") enqueue({ op: "delivery_send", item: +b.dataset.add, qty, sender: S.ui.sender || "Moogle", label: b.dataset.label });
@@ -1110,12 +1167,74 @@ const TABS = {
       });
     },
   },
+  ingame: {
+    html() {
+      const g = S.ui.ingame;
+      if (S.ui.igError) return `<h2>In-game add-on</h2><div class="error">${esc(S.ui.igError)}</div>`;
+      if (!g) { loadIngame(); return '<h2>In-game add-on</h2><p class="muted">Looking in the XI Forever Offline folder…</p>'; }
+      const v = (x) => x ? `v${esc(x)}` : '<span class="muted">not installed</span>';
+      const installed = g.installed.server || g.installed.addon;
+      const label = !installed ? "Install the add-on" : g.current ? "Install again" : `Update to v${esc(g.bundled.addon)}`;
+      const after = [
+        g.map_running ? "<b>Restart the world</b> for the server half: STOP in the launcher, then PLAY. (The world loads it when it starts.)"
+          : "The world picks up the server half the next time it starts (PLAY in the launcher).",
+        g.autoload ? "The add-on loads with the game. If the game is open now, type <code>/addon load xifedit</code> (or <code>/addon reload xifedit</code> after an update)."
+          : "In the game, type <code>/addon load xifedit</code> to load it.",
+        "Then <code>/xifedit</code> opens it.",
+      ];
+      return `<h2>In-game add-on</h2>
+        <p>The same editor inside the game: an Ashita window (<code>/xifedit</code>) with its own tabs, that changes your character
+          while you play. It talks only to a world running on this PC.</p>
+        ${g.kit_ok ? "" : `<div class="error">No XI Forever Offline found at ${esc(S.status.kit)}: it needs its Ashita and server folders.</div>`}
+        <div class="card"><h3>What's installed</h3>
+          <div class="kv">
+            <span>Server module <span class="muted small">(the world's half)</span></span><span>${v(g.installed.server)}</span>
+            <span>Ashita add-on <span class="muted small">(the game's half)</span></span><span>${v(g.installed.addon)}</span>
+            <span>Loads with the game</span><span>${g.autoload == null ? '<span class="muted">no startup script found</span>' : g.autoload ? "yes" : "no"}</span>
+            <span>This app carries</span><span>v${esc(g.bundled.addon || "?")}</span>
+          </div>
+          <div class="row">
+            <button id="igInstall" class="primary" ${g.kit_ok ? "" : "disabled"}>${label}</button>
+            <label><input type="checkbox" id="igAuto" ${S.ui.igAuto !== false ? "checked" : ""}> Load it with the game</label>
+            ${installed ? '<button id="igRemove" class="danger">Remove</button>' : ""}
+          </div>
+          <p class="muted small">Puts <code>${esc(g.server_file)}</code> and <code>${esc(g.addon_folder)}</code> in place${g.script ? `, and with
+            "Load it with the game" one line, <code>/addon load xifedit</code>, in Ashita's startup script (${esc(g.script)}); the launcher's Addons tab
+            shows it as on and can turn it off` : ""}. Nothing else changes.</p></div>
+        ${installed ? `<div class="card"><h3>After installing</h3><ol>${after.map((x) => `<li>${x}</li>`).join("")}</ol></div>` : ""}
+        <p class="muted small">By hand instead: copy <code>ingame\\server\\xifedit.lua</code> into <code>server\\modules\\custom\\late\\</code> and the
+          <code>ingame\\addon\\xifedit</code> folder into <code>Ashita\\addons\\</code>, restart the world, then <code>/addon load xifedit</code> in the game.</p>`;
+    },
+    bind(p) {
+      const run = async (body, done) => {
+        try { S.ui.ingame = await api("/api/ingame", body); banner(done, "ok"); }
+        catch (e) { banner(esc(e.message), "bad"); }
+        render();
+      };
+      $("#igAuto", p) && ($("#igAuto", p).onchange = (e) => { S.ui.igAuto = e.target.checked; });
+      $("#igInstall", p) && ($("#igInstall", p).onclick = () => run({ action: "install", autoload: S.ui.igAuto !== false },
+        S.ui.ingame.map_running ? "Installed. Restart the world (STOP, then PLAY) so it loads the server half." : "Installed."));
+      $("#igRemove", p) && ($("#igRemove", p).onclick = async () => {
+        if (!await ask("Take the in-game add-on out of the XI Forever Offline folder (both halves and its startup line)?", "Remove")) return;
+        run({ action: "uninstall" }, "Removed. The world drops the server half when it next starts.");
+      });
+    },
+  },
 };
+
+async function loadIngame() {
+  if (S.ui.igLoading) return;
+  S.ui.igLoading = true;
+  try { S.ui.ingame = await api("/api/ingame"); S.ui.igError = null; } catch (e) { S.ui.igError = e.message; }
+  finally { S.ui.igLoading = false; }
+  render();
+}
 
 // ---------------------------------------------------------------- wire up
 function showTab(tab) {
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x.dataset.tab === tab));
   S.tab = tab;
+  if (tab === "ingame") S.ui.ingame = S.ui.igError = null;     // look again: it may have changed outside the app
   render();
 }
 document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));

@@ -8,7 +8,14 @@ Level jobs, unlock features, learn spells and weapon skills, raise skills and cr
 
 It only edits characters in a database on your own PC. It can't be used on characters on a remote server.
 
+It also comes as a window **inside the game**: an Ashita add-on that edits your character while you play. The app installs it with one button: see [In the game](#in-the-game).
+
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
+
+**New in 2.0.0**
+- **The in-game editor, 2.0.0:** the editor's tabs in an Ashita window, for your own world on this PC. The app's new **In-game add-on** tab installs it, updates it and takes it out again.
+- **An item browser** on the Items & Points tab: the auction house's categories, filters for job, level, Rare, Ex and what can be given, and sorting by name or level.
+- The app and the in-game add-on now share one version number.
 
 ## Download
 
@@ -45,10 +52,11 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 | Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Quest weapon skills. Craft levels and guild ranks. |
 | Missions | How far the nation's story, Rise of the Zilart and Treasures of Aht Urhgan are done, with the nation rank and titles they give. |
 | Merits | Merit upgrades and unspent merit points. |
-| Items & Points | Give items to any bag, remove items, set gil. The delivery box: see what waits there, take things out, or send items and gil by mail. Conquest points, Imperial Standing, assault points, Zeni and guild points. |
+| Items & Points | Give items to any bag from an item browser: the auction house's categories (gear it doesn't sell is filed by its weapon skill or slot), search by name, filters for job, level, Rare, Ex and what can be given, sorted by name or level. Remove items, set gil. The delivery box: see what waits there, take things out, or send items and gil by mail. Conquest points, Imperial Standing, assault points, Zeni and guild points. |
 | Fame | San d'Oria, Bastok, Windurst and Norg fame levels. |
 | Quests | Any quest of the world's era: not started, in progress or complete. |
 | Key Items, Titles | Give or take key items, sorted into categories (maps, claim slips, each mission and quest line…). Earn titles and choose the one shown. |
+| In-game add-on | Install, update or remove the in-game editor (see [In the game](#in-the-game)). |
 
 **Never edited:** stats (HP, MP, STR…), which the server works out from race, jobs, levels, merits and gear; and Chains of Promathia missions, which keep their progress in steps inside each mission.
 
@@ -139,11 +147,23 @@ Other options: `--db-port <port>` and `--backup-dir <folder>`.
 
 The app keeps its settings and a log in `%LOCALAPPDATA%\XIForeverCharEditor`.
 
-## In the game (preview)
+## In the game
 
-The editor also runs as a window inside the game, in [`ingame/`](ingame/README.md): an Ashita add-on and a small server module. It has the desktop app's tabs and rules, as far as the server can change them while you play, and works only on your own XI: Forever Offline world on this PC, never over a network connection.
+The editor also runs as a window inside the game: an Ashita add-on and a small server module, in [`ingame/`](ingame/README.md). It has the desktop app's tabs and rules, as far as the server can change them while you play. It works only on your own XI: Forever Offline world on this PC, never over a network connection. The [in-game README](ingame/README.md) shows every tab.
 
 ![The in-game editor: the Jobs tab, with changes waiting in Pending changes](docs/ingame/01-jobs-and-pending-changes.png)
+
+**Installing it with the app** (one button):
+1. Open the app's **In-game add-on** tab. It shows what's installed and the version the app carries.
+2. Press **Install the add-on** (**Update to v…** when an older one is there). Leave **Load it with the game** ticked so the add-on starts with the game.
+3. Restart the world so it loads the server half: **STOP** in the launcher, then **PLAY**.
+4. In the game, type `/xifedit`. (If the game was already open, type `/addon load xifedit` first, or `/addon reload xifedit` after an update.)
+
+The button copies two things into your XI: Forever Offline folder: `server\modules\custom\late\xifedit.lua` and the `Ashita\addons\xifedit` folder. "Load it with the game" adds one line, `/addon load xifedit`, to the launcher's Ashita startup script (`Ashita\scripts\xiforever.txt`); the launcher's Addons tab then shows the add-on as on, and can turn it off. **Remove** takes all of it out again. Nothing else is changed.
+
+When the app updates itself, it brings the new in-game files too: open the **In-game add-on** tab and press **Update**. If the add-on and the world's half differ, the add-on's header says so ("World has v…: restart the world").
+
+**Installing it by hand** is described in the [in-game README](ingame/README.md#install-by-hand).
 
 ## For developers
 
@@ -165,7 +185,7 @@ python -m venv .venv
 powershell -File packaging\build.ps1
 ```
 
-The version is `__version__` in `xifedit\__init__.py`, and also in `packaging\version_info.txt`.
+The version is `__version__` in `xifedit\__init__.py`, and also in `packaging\version_info.txt`, `ingame\server\xifedit.lua` (`VERSION`) and `ingame\addon\xifedit\xifedit.lua` (`addon.version`): the app and the in-game editor share one number.
 
 **Testing.** The tests run against a **throwaway copy** of the world's database on port 3317, never the real one:
 
@@ -176,11 +196,11 @@ powershell -File tests\start_test_db.ps1          # -Fresh re-copies the databas
 
 Before each test, they restore the copy's first character to `_testdb\baseline-<Name>.zip` (when there is one).
 
-The in-game editor's tests need no database: they run its Lua files in LuaJIT through the `lupa` package.
+The in-game editor's tests need no database: they run its Lua files in LuaJIT through the `lupa` package. Nor do the tests of the item browser's filing and of the installer, which installs into a made-up folder in a temp directory.
 
 ```powershell
 .venv\Scripts\python.exe -m pip install lupa
-.venv\Scripts\python.exe -m unittest tests.test_ingame -v
+.venv\Scripts\python.exe -m unittest tests.test_ingame tests.test_app_parts -v
 ```
 
 **Files**
@@ -188,6 +208,8 @@ The in-game editor's tests need no database: they run its Lua files in LuaJIT th
 - `xifedit\character.py`: loads a character, applies changes with their prerequisites, writes only what changed.
 - `xifedit\db.py`: the database login (from the launcher's `config.json`), safety checks, starting and stopping the database, backups (with the launcher's own code).
 - `xifedit\service.py`, `xifedit\server.py`, `xifedit\static\`: the page and its JSON API. Requests that change things need the page's own token.
+- `xifedit\ingame.py`: the In-game add-on tab's installer (copies the two files, adds or takes out the startup line).
+- `ingame\`: the in-game editor itself, its server module and Ashita add-on (the build bundles both).
 - `xifedit\desktop.py`, `run_app.py`: the desktop window, on a free port whose token only that window knows.
 - `packaging\`: the PyInstaller recipe and build script.
 - `tests\`: the tests.

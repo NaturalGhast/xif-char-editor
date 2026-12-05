@@ -295,3 +295,29 @@ def key_item_categories(scripts, names):
             era = "BASE" if kid < 910 else "WOTG" if kid < 1284 else "ABYSSEA"
         out[kid] = (cat or (where[0] if where else "Other"), era)
     return out
+
+
+# The auction house's menus, by their number in item_basic.aH (used when the world's item list can't be read)
+AH_FALLBACK = {
+    1: "Weapons->H2H", 2: "Weapons->Dagger", 3: "Weapons->Sword", 4: "Weapons->Greatsword", 5: "Weapons->Axe",
+    6: "Weapons->Greataxe", 7: "Weapons->Scythe", 8: "Weapons->Polearm", 9: "Weapons->Katana", 10: "Weapons->Greatkatana",
+    11: "Weapons->Club", 12: "Weapons->Staff", 13: "Weapons->Bow", 14: "Weapons->Instruments",
+    15: "Weapons->Ammo&Misc->Ammunition", 16: "Armor->Shield", 17: "Armor->Head", 18: "Armor->Body", 19: "Armor->Hands",
+    20: "Armor->Legs", 21: "Armor->Feet", 22: "Armor->Neck", 23: "Armor->Waist", 24: "Armor->Earrings",
+    25: "Armor->Rings", 26: "Armor->Back", 47: "Weapons->Ammo&Misc->Fishing Gear", 62: "Weapons->Ammo&Misc->Grips",
+}
+
+
+def ah_categories(server_dir):
+    """The auction house menus {number: "Weapons->Sword"}, from the named SET lines heading sql/item_basic.sql."""
+    out = {}
+    for line in _read(os.path.join(server_dir, "sql", "item_basic.sql")).splitlines():
+        m = re.match(r"SET @([A-Z0-9_]+)\s*=\s*(\d+);\s*(?:--\s*(.*?))?\s*$", line)
+        if not m:
+            continue
+        if m.group(1) == "GENERAL_TYPE":           # the item types start here: the menus are done
+            break
+        value, label = int(m.group(2)), (m.group(3) or "").strip()
+        if 0 < value < 255 and label and label != "(Unused)":
+            out[value] = label
+    return out

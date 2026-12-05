@@ -783,6 +783,7 @@ class AddonTests(unittest.TestCase):
                     if k:sub(1, 5) == 'Begin' then return true end
                     if k == 'Text' or k == 'TextWrapped' then drawn[#drawn + 1] = a end
                     if k == 'TextColored' then drawn[#drawn + 1] = b end
+                    if k == 'SmallButton' then chips[#chips + 1] = a end
                     if (k == 'InputText' or k == 'InputInt') and typed[a] ~= nil then
                         if b[1] ~= typed[a] then b[1] = typed[a] return true end
                         return false
@@ -793,7 +794,7 @@ class AddonTests(unittest.TestCase):
                     return false
                 end
             end })
-            function frame(buttons) click = buttons or {} drawn = {} fire('d3d_present') click = {} end
+            function frame(buttons) click = buttons or {} drawn = {} chips = {} fire('d3d_present') click = {} end
             function hear(lines) for _, m in ipairs(lines) do fire('text_in', { message = 'xifedit:' .. m }) end end
             function state(gil, lvl) hear({ 'char|A|BLM|' .. (lvl or 5) .. '|-|0|' .. (gil or 10) .. '|50', 'jobs|BLM=' .. (lvl or 5),
                                             'rules|75|50,55,60|999999999', 'end|state' }) end
@@ -805,6 +806,15 @@ class AddonTests(unittest.TestCase):
 
     def sent(self, lua):
         return list(lua.globals().sent.values())
+
+    def test_an_older_world_half_is_pointed_out(self):
+        lua = self.window()                                         # the world said hello with 0.5
+        lua.execute("frame()")
+        chips = lambda: [str(c).split("##")[0] for c in lua.globals().chips.values()]
+        self.assertIn("World has v0.5: restart the world", chips())
+        lua.execute("hear({ 'hello|' .. addon.version .. '|private' }); state(); frame()")
+        self.assertIn("Your world on this PC", chips())
+        self.assertFalse(any(c.startswith("World has v") for c in chips()))
 
     def test_give_an_item_through_pending_changes(self):
         lua = self.window()

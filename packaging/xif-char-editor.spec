@@ -18,7 +18,11 @@ KIT_STDLIB = [
 a = Analysis(
     [os.path.join(ROOT, "run_app.py")],
     pathex=[ROOT],
-    datas=[(os.path.join(ROOT, "xifedit", "static"), os.path.join("xifedit", "static"))],
+    # ingame: the in-game add-on's two halves, which the app's "In-game add-on" tab installs (they sit in _internal,
+    # so the self-updater brings new ones with each release)
+    datas=[(os.path.join(ROOT, "xifedit", "static"), os.path.join("xifedit", "static")),
+           (os.path.join(ROOT, "ingame", "server", "xifedit.lua"), os.path.join("ingame", "server")),
+           (os.path.join(ROOT, "ingame", "addon", "xifedit"), os.path.join("ingame", "addon", "xifedit"))],
     hiddenimports=KIT_STDLIB + ["pymysql"],
     excludes=["tkinter", "unittest", "pydoc"],
     noarchive=False,

@@ -106,3 +106,11 @@ button.bypass { margin-top: 4px; border-color: var(--warn); color: #ffd9a0; back
 .banner.update { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #222a3a; border-color: #3b4c6e; }
 .banner.update a { color: #9cc3ff; }
 .banner.hidden { display: none; }
+.browser { display: grid; grid-template-columns: minmax(190px, 260px) minmax(0, 1fr); gap: 10px; align-items: start; margin: 8px 0; }
+.browser .cats { display: flex; flex-direction: column; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+.browser .cat { text-align: left; background: transparent; border: 1px solid transparent; padding: 3px 8px; border-radius: 5px; font-size: 13px; }
+.browser .cat.sub { padding-left: 26px; font-size: 12px; }
+.browser .cat.active { background: var(--panel); border-color: var(--line); color: var(--accent); }
+button.on { border-color: var(--accent); color: var(--accent); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 22px; margin: 6px 0 12px; }
+#panel code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; word-break: break-all; }

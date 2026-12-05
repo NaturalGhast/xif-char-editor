@@ -66,6 +66,26 @@ class EditorTests(unittest.TestCase):
         self.assertGreater(len(cat["spells"]), 200)
         self.assertGreater(len(cat["key_items"]), 1000)
 
+    def test_item_browser_filters(self):
+        every = self.svc.browse_items({})
+        self.assertGreater(every["all"], 10000)
+        self.assertEqual(every["total"], every["all"])
+        self.assertLessEqual(len(every["items"]), 250)
+        self.assertIn("Weapons", [g["name"] for g in every["tree"]])
+        swords = self.svc.browse_items({"cat": "Weapons->Sword", "giveable": "1"})
+        self.assertTrue(swords["items"])
+        self.assertTrue(all(not it["blocked"] for it in swords["items"]))
+        self.assertGreaterEqual(self.svc.browse_items({"cat": "Weapons->Sword", "giveable": "0"})["total"], swords["total"])
+        war = self.svc.browse_items({"cat": "Weapons->Sword", "job": "1", "max_level": "10", "sort": "level"})
+        self.assertLess(war["total"], swords["total"])
+        levels = [it["level"] or 0 for it in war["items"]]
+        self.assertEqual(levels, sorted(levels))
+        self.assertTrue(all(lv <= 10 for lv in levels))
+        named = self.svc.browse_items({"q": "fire crystal"})
+        self.assertIn("Fire Crystal", [it["name"] for it in named["items"]])
+        no_rare = self.svc.browse_items({"group": "Weapons", "hide_rare": "1"})
+        self.assertFalse(any(it["rare"] for it in no_rare["items"]))
+
     def test_advanced_job_needs_level_30(self):
         p = self.plan({"op": "set_level", "job": "PLD", "level": 75})
         self.assertTrue(p["errors"], p)

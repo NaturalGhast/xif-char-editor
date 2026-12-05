@@ -336,6 +336,7 @@ class Rules:
                 self.merit_categories.append({**c, "merits": rows, "job": JOBS.index(job) + 1 if job else None})
         self.max_merit_points = min(255, _setting(mapset, "MAX_MERIT_POINTS", 30))   # char_exp.merits: read as one byte
         self.ki_categories = G.key_item_categories(scripts, self.key_items)
+        self.ah_names = G.ah_categories(server_dir) or dict(G.AH_FALLBACK)
         text = _read(os.path.join(scripts, "globals", "expeditionary_force.lua"))
         block = re.search(r"local regionKITable\s*=\s*\{(.*?)\}", text, re.S)
         self.ef_insignias = [self.key_items[n] for n in re.findall(r"xi\.keyItem\.([A-Z0-9_]+)", block.group(1))

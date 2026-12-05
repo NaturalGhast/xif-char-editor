@@ -1,6 +1,6 @@
-# XI Forever Character Editor, in the game (preview)
+# XI Forever Character Editor, in the game
 
-The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. Version 1.0 has the desktop app's editing, tab for tab, as far as the server can change it while you play:
+The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. Version 2.0.0 has the desktop app's editing, tab for tab, as far as the server can change it while you play. It comes with the desktop app, whose **In-game add-on** tab installs it with one button: see [Install](#install).
 
 ![The in-game editor: the Jobs tab, with changes waiting in Pending changes](../docs/ingame/01-jobs-and-pending-changes.png)
 
@@ -75,9 +75,38 @@ The in-game editor never works over a network connection. It checks that twice, 
 
 ## Install
 
-1. Stop the world in the XI: Forever Offline launcher.
-2. Server half: copy `server/xifedit.lua` to `<XI Forever Offline>\server\modules\custom\late\xifedit.lua`. Every file in that folder loads, so `init.txt` needs no change.
-3. Add-on: copy the `addon/xifedit` folder to `<XI Forever Offline>\Ashita\addons\xifedit`.
-4. Start the world. In the game, type `/addon load xifedit`, then `/xifedit` to open the window.
+The in-game editor has two halves, and both are needed:
+- **the server module** `server/xifedit.lua`, which the world loads when it starts and which makes the changes;
+- **the Ashita add-on** `addon/xifedit/xifedit.lua`, the window you see in the game.
+
+They share the desktop app's version number (2.0.0). Use both halves from the same version: when they differ, the add-on's header says "World has v…: restart the world".
+
+### With the desktop app (one button)
+
+1. Download the [XI Forever Character Editor](../README.md#download) 2.0.0 or later and start it.
+2. Open its **In-game add-on** tab. It shows what's installed and the version the app carries.
+3. Press **Install the add-on** (or **Update to v…**). Leave **Load it with the game** ticked to have the add-on start with the game.
+4. Restart the world so it loads the server half: **STOP** in the launcher, then **PLAY**.
+5. In the game, type `/xifedit`. If the game was already open when you installed, type `/addon load xifedit` first (or `/addon reload xifedit` after an update).
+
+The button puts the two files where the manual steps below do, and with **Load it with the game** adds the line `/addon load xifedit` to the launcher's Ashita startup script. **Remove** on the same tab takes all of it out again.
+
+### Install by hand
+
+1. Get the files: the `ingame` folder of this repository (or of the source zip on the [Releases page](../../../releases/latest)). The desktop app's own zip carries them too, in `_internal\ingame`.
+2. **STOP** the world in the XI: Forever Offline launcher.
+3. Server half: copy `server/xifedit.lua` to `<XI Forever Offline>\server\modules\custom\late\xifedit.lua`. Every file in that folder loads, so `init.txt` needs no change.
+4. Add-on: copy the `addon/xifedit` folder to `<XI Forever Offline>\Ashita\addons\xifedit`.
+5. To have the add-on load with the game, either turn it on in the launcher's **Addons** tab, or add this line at the end of `<XI Forever Offline>\Ashita\scripts\xiforever.txt`:
+
+   ```
+   /addon load xifedit
+   ```
+
+6. **PLAY**. In the game, type `/addon load xifedit` if you skipped step 5, then `/xifedit` to open the window.
+
+**Updating** is the same copy over the old files, then a world restart (STOP, PLAY) and `/addon reload xifedit` in the game.
+
+**Removing:** delete `server\modules\custom\late\xifedit.lua` and the `Ashita\addons\xifedit` folder, and take the `/addon load xifedit` line out of the startup script (or turn the add-on off in the launcher's Addons tab).
 
 A launcher update replaces `init.txt` but keeps the `custom/late` folder in it, so the module survives updates. If `/xifedit` ever stops answering after an update, check that `xifedit.lua` is still in that folder.

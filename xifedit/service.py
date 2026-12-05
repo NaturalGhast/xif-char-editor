@@ -1,6 +1,7 @@
 """What the web page asks for: lists, a character's state, previews and writes."""
 import threading
 
+from . import ingame
 from . import rules as R
 from .character import Catalog, Character, Editor, EditError, face_label, locker_text, mission_steps, vana_now, write
 from .db import BOT_ACCOUNT_BASE, Database, EditorError, map_server_running, write_blockers
@@ -11,6 +12,7 @@ class Service:
         self.db = Database(kit, port=port, backup_dir=backup_dir)
         self.rules = R.Rules(self.db.cfg.get("server_dir") or kit + r"\server")
         self._catalog = None
+        self.addon = ingame.Install(kit, self.db.cfg.get("server_dir") or kit + r"\server")
         self.lock = threading.Lock()          # one write at a time
 
     # -- plumbing --
@@ -37,6 +39,21 @@ class Service:
     def stop_db(self):
         self.db.stop_if_started()
         return self.status()
+
+    # -- the in-game add-on --
+    def ingame(self):
+        return self.addon.status(map_server_running())
+
+    def ingame_action(self, action, autoload=True):
+        if action == "install":
+            self.addon.install(autoload=autoload)
+        elif action == "uninstall":
+            self.addon.uninstall()
+        elif action == "autoload":
+            self.addon.set_autoload(bool(autoload))
+        else:
+            raise EditorError(f"Unknown action: {action}")
+        return self.ingame()
 
     # -- lists --
     def characters(self):
@@ -140,6 +157,13 @@ class Service:
         conn = self._conn()
         try:
             return self.catalog_data(conn).search_items(conn, text)
+        finally:
+            conn.close()
+
+    def browse_items(self, f):
+        conn = self._conn()
+        try:
+            return self.catalog_data(conn).browse_items(conn, f)
         finally:
             conn.close()
 
