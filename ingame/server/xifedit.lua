@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.6'
+local VERSION = '0.7'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -355,7 +355,7 @@ local function unlockJob(player, job, why)
 
         local spell = u[5] and xi.magic and xi.magic.spell and xi.magic.spell[u[5]]
         if spell and not player:hasSpell(spell) then
-            player:addSpell(spell, true, true)
+            player:addSpell(spell)
             did[#did + 1] = 'Carbuncle learned.'
         end
     end
@@ -539,7 +539,7 @@ end
 -- ---------------------------------------------------------------------------------------------- items
 -- The server's Lua can't see an item's stack size, so it comes from the world's own item table (sql/item_basic.sql,
 -- read once): id -> { name, type, stack, flags } (type and flags as the file writes them: '@USABLE_TYPE', '@FLAG_EX | ...').
-local paths = { items = 'sql/item_basic.sql' }
+local paths = { items = 'sql/item_basic.sql', spells = 'sql/spell_list.sql' }
 local itemTable = nil
 
 local function loadItems()
@@ -880,6 +880,492 @@ function edits.cap(player, cap)
     return 'Level cap ' .. old .. ' -> ' .. cap .. '.' .. note
 end
 
+-- ---------------------------------------------------------------------------------------------- spells
+-- What each job learns at which level, from the world's own spell table (sql/spell_list.sql, read once). As the
+-- desktop editor does it: a spell can be learned when any unlocked job of the character is at its level, it has to
+-- be in the world's era (its content tag; trusts came with Seekers of Adoulin), and the avatars and other spells that
+-- come from a quest or a fight are left out of "learn all".
+local spellTable = nil
+local SPELL_GROUP_TRUST = 8
+local QUEST_SPELLS = { ifrit = true, titan = true, leviathan = true, garuda = true, shiva = true, ramuh = true,
+                       fenrir = true, diabolos = true, alexander = true, odin = true, atomos = true, cait_sith = true,
+                       siren = true }
+
+local function loadSpells()
+    if spellTable then
+        return spellTable
+    end
+
+    local f = io.open(paths.spells, 'r')
+    if not f then
+        return nil
+    end
+
+    local t = {}
+    for row in f:lines() do
+        local id, name, hex, group = row:match("^INSERT INTO `spell_list` VALUES %((%d+),'([^']*)',0x(%x+),(%d+),")
+        if id then
+            local levels = {}
+            for job = 1, #JOBS do
+                local level = tonumber(hex:sub(2 * job - 1, 2 * job), 16) or 0
+                if level > 0 then
+                    levels[job] = level
+                end
+            end
+
+            t[tonumber(id)] = { name = name, levels = levels, group = tonumber(group),
+                                tag = row:match(",'(%u+)',[^,]+,[^,]+%);%s*$") }
+        end
+    end
+
+    f:close()
+    spellTable = t
+    return t
+end
+
+local ERA_TAGS = { 'ROTZ', 'COP', 'TOAU', 'WOTG', 'ACP', 'AMK', 'ASA', 'ABYSSEA', 'SOA', 'ROV', 'TVR' }
+
+local function tagInEra(tag)
+    return tag == nil or setting('ENABLE_' .. tag, 0) ~= 0
+end
+
+local function pretty(name)
+    local words = {}
+    for w in tostring(name):gsub('_', ' '):gmatch('%S+') do
+        if w:match('^[ivx]+$') then
+            words[#words + 1] = w:upper()
+        else
+            words[#words + 1] = w:sub(1, 1):upper() .. w:sub(2)
+        end
+    end
+
+    return table.concat(words, ' ')
+end
+
+-- the era jobs the character has, at a level above 0
+local function heldJobs(player)
+    local out = {}
+    for job = 1, #JOBS do
+        if jobInEra(job) and hasJob(player, job) and (player:getJobLevel(job) or 0) > 0 then
+            out[#out + 1] = job
+        end
+    end
+
+    return out
+end
+
+local function spellInEra(s)
+    if not tagInEra(s.tag) or (s.group == SPELL_GROUP_TRUST and not tagInEra('SOA')) then
+        return false
+    end
+
+    for job in pairs(s.levels) do
+        if jobInEra(job) then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- the job of `jobs` that learns a spell at the lowest level, if one is at that level
+local function learnableBy(player, s, jobs)
+    local best = nil
+    for _, job in ipairs(jobs) do
+        local need = s.levels[job]
+        if need and (player:getJobLevel(job) or 0) >= need and (best == nil or need < s.levels[best]) then
+            best = job
+        end
+    end
+
+    return best
+end
+
+local function spellNeeds(s)
+    local parts = {}
+    for job = 1, #JOBS do
+        if s.levels[job] and jobInEra(job) then
+            parts[#parts + 1] = JOBS[job] .. ' ' .. s.levels[job]
+        end
+    end
+
+    return table.concat(parts, ', ')
+end
+
+local function findSpell(word)
+    local spells = loadSpells()
+    if not spells then
+        return nil, "The world's spell table (sql/spell_list.sql) can't be read."
+    end
+
+    local id = tonumber(word)
+    local s = id and spells[id]
+    if not s or not spellInEra(s) then
+        return nil, 'Spell ' .. tostring(word) .. " doesn't exist in this world's era."
+    end
+
+    return id, s
+end
+
+-- "all", "main" or a job: the jobs a "learn all" or "cap all" works from, and how to name them
+local function scopeJobs(player, scope)
+    scope = string.lower(tostring(scope or 'all'))
+    if scope == 'all' then
+        return heldJobs(player), 'every unlocked job'
+    elseif scope == 'main' then
+        local job = player:getMainJob()
+        return { job }, 'the main job (' .. JOBS[job] .. ' ' .. player:getMainLvl() .. ')'
+    end
+
+    local job = jobId(scope)
+    if job == nil or not jobInEra(job) then
+        return nil, 'Unknown job ' .. scope .. '.'
+    end
+
+    if not hasJob(player, job) then
+        return nil, JOBS[job] .. ' is locked: unlock it first.'
+    end
+
+    return { job }, JOBS[job] .. ' ' .. (player:getJobLevel(job) or 0)
+end
+
+function edits.spell(player, word)
+    local id, s = findSpell(word)
+    if not id then
+        return nil, s
+    end
+
+    if player:hasSpell(id) then
+        return pretty(s.name) .. ' is already known.'
+    end
+
+    if not bypassing and learnableBy(player, s, heldJobs(player)) == nil then
+        return need('No job of yours can learn ' .. pretty(s.name) .. ' yet (needs ' .. spellNeeds(s) .. ').')
+    end
+
+    player:addSpell(id)
+    local text = 'Spell ' .. pretty(s.name) .. ' learned.'
+    if QUEST_SPELLS[s.name] then
+        text = text .. ' It normally comes from a quest or a fight, not from leveling.'
+    end
+
+    return text
+end
+
+function edits.forget(player, word)
+    local id, s = findSpell(word)
+    if not id then
+        return nil, s
+    end
+
+    if not player:hasSpell(id) then
+        return pretty(s.name) .. ' is not known.'
+    end
+
+    player:delSpell(id)
+    return 'Spell ' .. pretty(s.name) .. ' forgotten.'
+end
+
+function edits.spells(player, scope)
+    local spells = loadSpells()
+    if not spells then
+        return nil, "The world's spell table (sql/spell_list.sql) can't be read."
+    end
+
+    local jobs, what = scopeJobs(player, scope)
+    if not jobs then
+        return nil, what
+    end
+
+    local list, per = {}, {}
+    for id, s in pairs(spells) do
+        if spellInEra(s) and not QUEST_SPELLS[s.name] and not player:hasSpell(id) then
+            local by = learnableBy(player, s, jobs)
+            if by then
+                list[#list + 1] = id
+                per[by] = (per[by] or 0) + 1
+            end
+        end
+    end
+
+    if #list == 0 then
+        return 'No new spells: ' .. what .. ' already know' .. (#jobs == 1 and 's' or '') .. ' everything ' ..
+            (#jobs == 1 and 'its level allows.' or 'their levels allow.')
+    end
+
+    table.sort(list)
+    for i, id in ipairs(list) do
+        -- one spell list to the game at the end, not one per spell
+        player:addSpell(id, { silentLog = true, saveToDB = true, sendUpdate = i == #list })
+    end
+
+    local parts = {}
+    for job = 1, #JOBS do
+        if per[job] then
+            parts[#parts + 1] = JOBS[job] .. ' ' .. per[job]
+        end
+    end
+
+    return 'Learned ' .. #list .. ' spells available at the current levels of ' .. what .. ' (' ..
+        table.concat(parts, ', ') .. ').'
+end
+
+-- ---------------------------------------------------------------------------------------------- skills
+-- Combat and magic skills: the most one can hold is the best cap of the character's jobs at their levels (skill
+-- gained on one job stays), as the server works it out. Lowering is always allowed. The automaton's skills and
+-- chocobo digging are left out, as in the desktop editor.
+local SKILLS = { { 1, 'Hand-to-Hand' }, { 2, 'Dagger' }, { 3, 'Sword' }, { 4, 'Great Sword' }, { 5, 'Axe' },
+    { 6, 'Great Axe' }, { 7, 'Scythe' }, { 8, 'Polearm' }, { 9, 'Katana' }, { 10, 'Great Katana' }, { 11, 'Club' },
+    { 12, 'Staff' }, { 25, 'Archery' }, { 26, 'Marksmanship' }, { 27, 'Throwing' }, { 28, 'Guard' }, { 29, 'Evasion' },
+    { 30, 'Shield' }, { 31, 'Parry' }, { 32, 'Divine Magic' }, { 33, 'Healing Magic' }, { 34, 'Enhancing Magic' },
+    { 35, 'Enfeebling Magic' }, { 36, 'Elemental Magic' }, { 37, 'Dark Magic' }, { 38, 'Summoning Magic' },
+    { 39, 'Ninjutsu' }, { 40, 'Singing' }, { 41, 'String Instrument' }, { 42, 'Wind Instrument' },
+    { 43, 'Blue Magic' }, { 44, 'Geomancy' }, { 45, 'Handbell' } }
+
+local function maxSkill(player, level, job, id)
+    local ok, cap = pcall(function() return player:getMaxSkillLevel(level, job, id) end)
+    return ok and tonumber(cap) or 0
+end
+
+-- the skills some job of the era has
+local function eraSkills(player)
+    local out = {}
+    for _, sk in ipairs(SKILLS) do
+        for job = 1, #JOBS do
+            if jobInEra(job) and maxSkill(player, maxLevel(), job, sk[1]) > 0 then
+                out[#out + 1] = sk
+                break
+            end
+        end
+    end
+
+    return out
+end
+
+local function skillNow(player, id)
+    return math.floor((player:getCharSkillLevel(id) or 0) / 10)
+end
+
+-- (cap, job) the jobs allow in a skill
+local function skillCap(player, id, jobs)
+    local best, by = 0, nil
+    for _, job in ipairs(jobs) do
+        local cap = maxSkill(player, player:getJobLevel(job) or 0, job, id)
+        if cap > best then
+            best, by = cap, job
+        end
+    end
+
+    return best, by
+end
+
+local function findSkill(player, word)
+    local id = tonumber(word)
+    for _, sk in ipairs(eraSkills(player)) do
+        if sk[1] == id then
+            return sk
+        end
+    end
+
+    return nil
+end
+
+function edits.skill(player, word, value)
+    local sk = findSkill(player, word)
+    if not sk then
+        return nil, 'Unknown skill ' .. tostring(word) .. " (or no job of this world's era has it)."
+    end
+
+    local level = tonumber(value)
+    if level == nil or level < 0 or level ~= math.floor(level) then
+        return nil, 'A skill goes from 0 up.'
+    end
+
+    local now = skillNow(player, sk[1])
+    if level == now then
+        return sk[2] .. ' is already ' .. level .. '.'
+    end
+
+    if level > now then
+        local cap, by = skillCap(player, sk[1], heldJobs(player))
+        if by == nil then
+            return nil, 'No job of yours has ' .. sk[2] .. ' skill: unlock one that has it first.'
+        elseif level > cap then
+            return nil, sk[2] .. ' goes up to ' .. cap .. ' for you (' .. JOBS[by] .. ' ' .. player:getJobLevel(by) ..
+                ' is your best job for it). Raise a job for more.'
+        end
+    end
+
+    player:setSkillLevel(sk[1], level * 10)
+    return sk[2] .. ' skill ' .. now .. ' -> ' .. level .. '.'
+end
+
+function edits.skills(player, scope)
+    local jobs, what = scopeJobs(player, scope)
+    if not jobs then
+        return nil, what
+    end
+
+    local raised = {}
+    for _, sk in ipairs(eraSkills(player)) do
+        local cap = skillCap(player, sk[1], jobs)
+        if cap > skillNow(player, sk[1]) then
+            player:setSkillLevel(sk[1], cap * 10)
+            raised[#raised + 1] = sk[2] .. ' ' .. cap
+        end
+    end
+
+    if #raised == 0 then
+        return 'No skill to raise: every skill is already at the cap of ' .. what .. '.'
+    end
+
+    return 'Raised ' .. #raised .. ' skill' .. (#raised > 1 and 's' or '') .. ' to the cap of ' .. what .. ': ' ..
+        table.concat(raised, ', ') .. '.'
+end
+
+-- ---------------------------------------------------------------------------------------------- crafts
+-- A craft's level and its guild rank go together (Amateur up to 10, Recruit 11-20 ... Veteran 91-100); the crafts
+-- other than fishing share the levels above the world's common cap (settings/map.lua).
+local CRAFTS = { { 48, 'Fishing' }, { 49, 'Woodworking' }, { 50, 'Smithing' }, { 51, 'Goldsmithing' },
+    { 52, 'Clothcraft' }, { 53, 'Leathercraft' }, { 54, 'Bonecraft' }, { 55, 'Alchemy' }, { 56, 'Cooking' } }
+local CRAFT_RANKS = { [0] = 'Amateur', 'Recruit', 'Initiate', 'Novice', 'Apprentice', 'Journeyman', 'Craftsman',
+    'Artisan', 'Adept', 'Veteran', 'Expert', 'Authority', 'Luminary', 'Master' }
+local CRAFT_MAX = 100
+
+local function mapSetting(name, default)
+    local map = xi.settings and xi.settings.map
+    local v = map and tonumber(map[name])
+    return v or default
+end
+
+local function craftRankFor(level)
+    return math.max(0, math.ceil(level / 10) - 1)
+end
+
+function edits.craft(player, word, value)
+    local craft = nil
+    for _, c in ipairs(CRAFTS) do
+        if c[1] == tonumber(word) or string.lower(c[2]) == string.lower(tostring(word)) then
+            craft = c
+        end
+    end
+
+    if not craft then
+        return nil, 'Unknown craft ' .. tostring(word) .. '.'
+    end
+
+    local level = tonumber(value)
+    if level == nil or level < 0 or level > CRAFT_MAX or level ~= math.floor(level) then
+        return nil, 'A craft goes from 0 to ' .. CRAFT_MAX .. ' (Veteran) in this era.'
+    end
+
+    local id, rank = craft[1], craftRankFor(level)
+    local old, oldRank = player:getCharSkillLevel(id) or 0, player:getSkillRank(id) or 0
+    if math.floor(old / 10) == level and oldRank == rank then
+        return craft[2] .. ' is already ' .. level .. '.'
+    end
+
+    if id ~= 48 then
+        local common, points = mapSetting('CRAFT_COMMON_CAP', 700), mapSetting('CRAFT_SPECIALIZATION_POINTS', 400)
+        local used = 0
+        for _, c in ipairs(CRAFTS) do
+            if c[1] ~= 48 then
+                local v = c[1] == id and level * 10 or (player:getCharSkillLevel(c[1]) or 0)
+                used = used + math.max(0, v - common)
+            end
+        end
+
+        if used > points then
+            return nil, string.format('Crafts above level %d share %d levels in this world: %s %d would need %d. ' ..
+                'Lower another craft first.', math.floor(common / 10), math.floor(points / 10), craft[2], level,
+                math.ceil(used / 10))
+        end
+    end
+
+    -- the rank first: the level is written after it, as it is
+    player:setSkillRank(id, rank)
+    player:setSkillLevel(id, level * 10)
+    return string.format('%s %d (%s) -> %d (%s).', craft[2], math.floor(old / 10), CRAFT_RANKS[oldRank] or '?', level,
+        CRAFT_RANKS[rank])
+end
+
+-- ---------------------------------------------------------------------------------------------- weapon skills
+-- The weapon skills a quest teaches, and the quest: learning one flags its quest complete, forgetting it takes the
+-- quest back, as the desktop editor does. (The Mythic ones came later.)
+local WS_QUESTS = {
+    { 'ASURAN_FISTS', 'bastok', 'THE_WALLS_OF_YOUR_MIND' }, { 'BLACK_HALO', 'windurst', 'ORASTERY_WOES' },
+    { 'BLADE_KU', 'outlands', 'BUGI_SODEN' }, { 'DECIMATION', 'jeuno', 'AXE_THE_COMPETITION' },
+    { 'DETONATOR', 'bastok', 'SHOOT_FIRST_ASK_QUESTIONS_LATER' }, { 'EMPYREAL_ARROW', 'windurst', 'FROM_SAPLINGS_GROW' },
+    { 'EVISCERATION', 'outlands', 'CLOAK_AND_DAGGER' }, { 'GROUND_STRIKE', 'bastok', 'INHERITANCE' },
+    { 'IMPULSE_DRIVE', 'sandoria', 'METHODS_CREATE_MADNESS' }, { 'RETRIBUTION', 'windurst', 'BLOOD_AND_GLORY' },
+    { 'SAVAGE_BLADE', 'sandoria', 'OLD_WOUNDS' }, { 'SPIRAL_HELL', 'sandoria', 'SOULS_IN_SHADOW' },
+    { 'STEEL_CYCLONE', 'bastok', 'THE_WEIGHT_OF_YOUR_LIMITS' }, { 'TACHI_KASHA', 'outlands', 'THE_POTENTIAL_WITHIN' },
+}
+
+-- { name, ws id, quest log, quest id } of the rows this world has
+local function wsRows()
+    local out = {}
+    for _, row in ipairs(WS_QUESTS) do
+        local ws = xi.wsUnlock and xi.wsUnlock[row[1]]
+        local ids = xi.quest and xi.quest.id and xi.quest.id[row[2]]
+        local quest = ids and ids[row[3]]
+        if ws and quest and LOG_ID[row[2]] then
+            out[#out + 1] = { name = row[1], ws = ws, log = LOG_ID[row[2]], quest = quest }
+        end
+    end
+
+    return out
+end
+
+function edits.ws(player, word, onoff)
+    local row = nil
+    for _, r in ipairs(wsRows()) do
+        if r.name == string.upper(tostring(word)) then
+            row = r
+        end
+    end
+
+    if not row then
+        return nil, 'No quest of this world teaches weapon skill ' .. tostring(word) .. '.'
+    end
+
+    local on = onoff ~= 'off'
+    local name = pretty(string.lower(row.name))
+    if player:hasLearnedWeaponskill(row.ws) == on then
+        return name .. (on and ' is already learned.' or ' is not learned.')
+    end
+
+    if on then
+        player:addLearnedWeaponskill(row.ws)
+        if not player:hasCompletedQuest(row.log, row.quest) then
+            player:completeQuest(row.log, row.quest)
+        end
+
+        return 'Weapon skill ' .. name .. ' learned. The quest that teaches it flagged complete.'
+    end
+
+    player:delLearnedWeaponskill(row.ws)
+    player:delQuest(row.log, row.quest)
+    return 'Weapon skill ' .. name .. ' forgotten. The quest that teaches it flagged not started.'
+end
+
+-- a list sent as lines of one kind, each short enough for the chat (the add-on joins them)
+local function listLines(player, kind, parts)
+    local cur = {}
+    local size = #PREFIX + #kind + 1
+    for _, part in ipairs(parts) do
+        if #cur > 0 and size + #part + 1 > LINE_MAX then
+            line(player, kind .. '|' .. table.concat(cur, ','))
+            cur, size = {}, #PREFIX + #kind + 1
+        end
+
+        cur[#cur + 1] = part
+        size = size + #part + 1
+    end
+
+    line(player, kind .. '|' .. table.concat(cur, ','))
+end
+
 local function sendState(player)
     line(player, string.format('char|%s|%s|%d|%s|%d|%d|%d', player:getName(),
         JOBS[player:getMainJob()] or '?', player:getMainLvl(), JOBS[player:getSubJob()] or '-', player:getSubLvl(),
@@ -909,6 +1395,43 @@ local function sendState(player)
 
     line(player, 'unlocked|' .. table.concat(unlocked, ',') .. '|' .. (subjobUnlocked(player) and 1 or 0) .. '|' ..
         table.concat(era, ','))
+    -- skills, crafts, weapon skills and eras: if one of them fails, the rest of the state still goes
+    local ok, err = pcall(function()
+        local held, skills = heldJobs(player), {}
+        for _, sk in ipairs(eraSkills(player)) do
+            local now, cap = skillNow(player, sk[1]), skillCap(player, sk[1], held)
+            if now > 0 or cap > 0 then
+                skills[#skills + 1] = sk[1] .. '=' .. now .. '/' .. cap
+            end
+        end
+
+        listLines(player, 'skills', skills)
+        local crafts = { math.floor(mapSetting('CRAFT_COMMON_CAP', 700) / 10) .. '/' ..
+            math.floor(mapSetting('CRAFT_SPECIALIZATION_POINTS', 400) / 10) }
+        for _, c in ipairs(CRAFTS) do
+            crafts[#crafts + 1] = c[1] .. '=' .. math.floor((player:getCharSkillLevel(c[1]) or 0) / 10)
+        end
+
+        listLines(player, 'crafts', crafts)
+        local ws = {}
+        for _, r in ipairs(wsRows()) do
+            ws[#ws + 1] = r.name .. '=' .. (player:hasLearnedWeaponskill(r.ws) and 1 or 0)
+        end
+
+        listLines(player, 'ws', ws)
+        local eras = {}
+        for _, tag in ipairs(ERA_TAGS) do
+            if tagInEra(tag) then
+                eras[#eras + 1] = tag
+            end
+        end
+
+        line(player, 'eras|' .. table.concat(eras, ','))
+    end)
+    if not ok then
+        print('[xifedit] state: ' .. tostring(err))
+    end
+
     line(player, 'rules|' .. maxLevel() .. '|' .. table.concat(capSteps(), ',') .. '|' .. GIL_MAX)
     line(player, 'end|state')
 end

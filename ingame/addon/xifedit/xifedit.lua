@@ -35,7 +35,13 @@ local S = {
     jobs = {},            -- { WAR = 37, ... }
     rules = nil,          -- { maxLevel, caps = { 50, 55, ... }, gilMax }
     tab = 'jobs',
-    edit = { gil = { 0 }, level = { 1 } },
+    edit = { gil = { 0 }, level = { 1 }, skills = {}, crafts = {} },
+    skills = {},          -- { { id, now, cap } } in the server's order
+    crafts = {},          -- { [id] = level }; craftRule = { common, points } (levels)
+    ws = {},              -- { { name, learned } } of the weapon skills quests teach
+    eraTags = nil,        -- the content of the world's era: { TOAU = true, ... }
+    spellFind = { '' },
+    spellFilter = { group = 0, job = 0, hideKnown = { false }, learnable = { false } },
     find = { '' },        -- the item search box
     qty = { 1 },
     filter = { cat = nil, group = nil, job = 0, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
@@ -282,7 +288,21 @@ local function onLine(payload)
         S.refused, S.server, S.char = why or rest, nil, nil;
         S.continues = 'refused';
         S.status, S.busy, S.applying, S.current = 'Refused', false, false, nil;
+    elseif kind == 'skills' then
+        for id, now, cap in rest:gmatch('(%d+)=(%d+)/(%d+)') do
+            S.skills[#S.skills + 1] = { id = tonumber(id), now = tonumber(now), cap = tonumber(cap) };
+        end
+    elseif kind == 'crafts' then
+        local common, points = rest:match('^(%d+)/(%d+)');
+        if common then S.craftRule = { common = tonumber(common), points = tonumber(points) }; end
+        for id, level in rest:gmatch('(%d+)=(%d+)') do S.crafts[tonumber(id)] = tonumber(level); end
+    elseif kind == 'ws' then
+        for name, on in rest:gmatch('([%u_]+)=(%d)') do S.ws[#S.ws + 1] = { name = name, learned = on == '1' }; end
+    elseif kind == 'eras' then
+        S.eraTags = {};
+        for tag in rest:gmatch('%u+') do S.eraTags[tag] = true; end
     elseif kind == 'char' then
+        S.skills, S.crafts, S.ws = {}, {}, {};
         local name, main, mlvl, sub, slvl, gil, cap = rest:match('^([^|]+)|([^|]+)|(%d+)|([^|]+)|(%d+)|(%d+)|(%d+)$');
         if name then
             S.char = { name = name, main = main, mlvl = tonumber(mlvl), sub = sub, slvl = tonumber(slvl), gil = tonumber(gil), cap = tonumber(cap) };
@@ -321,6 +341,14 @@ local function onLine(payload)
             local g, l = queued('gil'), queued('level');
             S.edit.gil[1] = g and g.value or S.char.gil;
             S.edit.level[1] = l and l.value or S.char.mlvl;
+            for _, sk in ipairs(S.skills) do
+                local q = queued('skill:' .. sk.id);
+                S.edit.skills[sk.id] = { q and q.value or sk.now };
+            end
+            for id, level in pairs(S.crafts) do
+                local q = queued('craft:' .. id);
+                S.edit.crafts[id] = { q and q.value or level };
+            end
         end
         opFinished();
     elseif kind == 'unknown' then
@@ -1220,7 +1248,375 @@ local function bagsTab()
     end
 end
 
-local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }, { 'bags', 'Bags', bagsTab } };
+-------------------------------------------------------------------------------- spells
+-- Every spell of the world's era, from the world's own spell table (server/sql/spell_list.sql, next to this
+-- Ashita), named as the game names them. What the character knows comes from the game on this PC.
+local SPELL_GROUPS = { { 6, 'White Magic' }, { 2, 'Black Magic' }, { 5, 'Summoning' }, { 4, 'Ninjutsu' },
+    { 1, 'Songs' }, { 3, 'Blue Magic' }, { 7, 'Geomancy' }, { 8, 'Trusts' } };
+local spellCat = { list = nil, tried = false, view = nil, viewKey = nil, viewAt = 0 };
+
+local function prettyName(name)
+    local words = {};
+    for w in tostring(name):gsub('_', ' '):gmatch('%S+') do
+        words[#words + 1] = w:match('^[ivx]+$') and w:upper() or (w:sub(1, 1):upper() .. w:sub(2));
+    end
+    return table.concat(words, ' ');
+end
+
+local function serverFile(name)
+    local items = serverItemFile();
+    return items and items:gsub('item_basic%.sql$', name) or nil;
+end
+
+local function readSpells()
+    if spellCat.tried then return spellCat.list; end
+    spellCat.tried = true;
+    local path = serverFile('spell_list.sql');
+    local f = path and io.open(path, 'r');
+    if not f then return nil; end
+    local okR, rm = pcall(function() return AshitaCore:GetResourceManager(); end);
+    local list = {};
+    for row in f:lines() do
+        local id, name, hex, group = row:match("^INSERT INTO `spell_list` VALUES %((%d+),'([^']*)',0x(%x+),(%d+),");
+        if id then
+            id = tonumber(id);
+            local levels = {};
+            for job = 1, #JOB_NAMES do
+                local level = tonumber(hex:sub(2 * job - 1, 2 * job), 16) or 0;
+                if level > 0 then levels[job] = level; end
+            end
+            local shown = prettyName(name);
+            if okR and rm ~= nil then
+                local ok, sp = pcall(rm.GetSpellById, rm, id);
+                local n = ok and sp ~= nil and sp.Name and sp.Name[1];
+                if type(n) == 'string' and #n > 1 then shown = n; end
+            end
+            list[#list + 1] = { id = id, name = shown, lower = shown:lower(), raw = name, levels = levels,
+                                group = tonumber(group), tag = row:match(",'(%u+)',[^,]+,[^,]+%);%s*$") };
+        end
+    end
+    f:close();
+    table.sort(list, function(a, b) return a.name < b.name; end);
+    spellCat.list = list;
+    return list;
+end
+
+local function spellInEra(sp)
+    if sp.tag and not (S.eraTags and S.eraTags[sp.tag]) then return false; end
+    if sp.group == 8 and not (S.eraTags and S.eraTags.SOA) then return false; end
+    for job in pairs(sp.levels) do
+        if inEra(JOB_NAMES[job][1]) then return true; end
+    end
+    return false;
+end
+
+local function knowsSpell(id)
+    local ok, has = pcall(function() return AshitaCore:GetMemoryManager():GetPlayer():HasSpell(id); end);
+    if ok and type(has) == 'boolean' then return has; end
+    return nil;
+end
+
+-- a job of the character at the spell's level
+local function canLearn(sp)
+    for job, need in pairs(sp.levels) do
+        local abbr = JOB_NAMES[job][1];
+        if inEra(abbr) and hasJob(abbr) and (S.jobs[abbr] or 0) >= need then return true; end
+    end
+    return false;
+end
+
+local function spellLevels(sp, only)
+    local parts = {};
+    for job = 1, #JOB_NAMES do
+        if sp.levels[job] and inEra(JOB_NAMES[job][1]) and (only == 0 or only == job) then
+            parts[#parts + 1] = JOB_NAMES[job][1] .. ' ' .. sp.levels[job];
+        end
+    end
+    return table.concat(parts, '  ');
+end
+
+-- the spells the filters let through (worked out again when a filter changes, and twice a second for "known")
+local function spellView()
+    local f = S.spellFilter;
+    local text = S.spellFind[1]:lower();
+    local key = table.concat({ text, f.group, f.job, tostring(f.hideKnown[1]), tostring(f.learnable[1]) }, '|');
+    if spellCat.view and spellCat.viewKey == key and os.clock() - spellCat.viewAt < 0.5 then return spellCat.view; end
+    local out = {};
+    for _, sp in ipairs(spellCat.list or {}) do
+        local ok = spellInEra(sp);
+        if ok and f.group ~= 0 and sp.group ~= f.group then ok = false; end
+        if ok and f.job ~= 0 and sp.levels[f.job] == nil then ok = false; end
+        if ok and text ~= '' and not sp.lower:find(text, 1, true) then ok = false; end
+        if ok then
+            sp.known = knowsSpell(sp.id);
+            if f.hideKnown[1] and sp.known then ok = false; end
+        end
+        if ok and f.learnable[1] and not canLearn(sp) then ok = false; end
+        if ok then out[#out + 1] = sp; end
+    end
+    if f.job ~= 0 then
+        table.sort(out, function(a, b)
+            if a.levels[f.job] ~= b.levels[f.job] then return a.levels[f.job] < b.levels[f.job]; end
+            return a.name < b.name;
+        end);
+    end
+    spellCat.view, spellCat.viewKey, spellCat.viewAt = out, key, os.clock();
+    return out;
+end
+
+local function scopeButtons(label, key, action, titles, note)
+    flowStart();
+    flow(textW(label));
+    txt(label);
+    local op = queued(key);
+    for _, sc in ipairs({ { 'main', 'Main job' }, { 'all', 'Every job' } }) do
+        flow(buttonW(sc[2]));
+        local mine = op and op.value == sc[1];
+        if button(sc[2] .. '##xifedit_' .. key .. sc[1], mine and 'pend' or nil) then
+            if mine then
+                unqueue(key);
+            else
+                enqueue({ key = key, value = sc[1], action = action .. ' ' .. sc[1], title = titles[sc[1]], note = note });
+            end
+        end
+    end
+end
+
+local function spellsTab()
+    heading('Spells');
+    card('##xifedit_spellall', 2, function()
+        scopeButtons('Learn every spell the levels allow:', 'spells', 'spells',
+            { main = 'Learn every spell the main job can at its level', all = 'Learn every spell your jobs can at their levels' },
+            'Avatars and the other spells that come from a quest or a fight are left out.');
+        wrapped('As in the desktop app, a spell can be learned once one of your jobs is at its level. The game ' ..
+            'shows what you know.', C.muted);
+    end);
+
+    local list = readSpells();
+    if list == nil then
+        wrapped("The world's spell table (server/sql/spell_list.sql, next to this Ashita) can't be read here.", C.bad);
+        return;
+    end
+    if S.eraTags == nil then
+        wrapped('The server module in your world is older than this add-on: copy the new one, then stop the world ' ..
+            'and PLAY again.', C.bad);
+        return;
+    end
+
+    local f = S.spellFilter;
+    flowStart();
+    local findW = math.min(320, math.max(180, row.w * 0.45));
+    flow(findW);
+    imgui.PushItemWidth(findW);
+    imgui.InputText('##xifedit_spellfind', S.spellFind, 48);
+    imgui.PopItemWidth();
+    local typeW = textW('White Magic') + frameH() + 2 * PAD_X + 10;
+    flow(textW('Type') + GAP + typeW);
+    txt('Type'); same();
+    imgui.PushItemWidth(typeW);
+    local typeName = 'Any';
+    for _, g in ipairs(SPELL_GROUPS) do if g[1] == f.group then typeName = g[2]; end end
+    if imgui.BeginCombo('##xifedit_spelltype', typeName) then
+        local ok, err = pcall(function()
+            if imgui.Selectable('Any##xifedit_st0', f.group == 0) then f.group = 0; end
+            for _, g in ipairs(SPELL_GROUPS) do
+                if imgui.Selectable(g[2] .. '##xifedit_st' .. g[1], f.group == g[1]) then f.group = g[1]; end
+            end
+        end);
+        imgui.EndCombo();
+        if not ok then error(err, 0); end
+    end
+    imgui.PopItemWidth();
+    local comboW = textW('WAR') + frameH() + 2 * PAD_X + 10;
+    flow(textW('Job') + GAP + comboW);
+    txt('Job'); same();
+    imgui.PushItemWidth(comboW);
+    if imgui.BeginCombo('##xifedit_spelljob', f.job == 0 and 'Any' or JOB_NAMES[f.job][1]) then
+        local ok, err = pcall(function()
+            if imgui.Selectable('Any##xifedit_sj0', f.job == 0) then f.job = 0; end
+            for i, j in ipairs(JOB_NAMES) do
+                if inEra(j[1]) and imgui.Selectable(j[1] .. '##xifedit_sj' .. i, f.job == i) then f.job = i; end
+            end
+        end);
+        imgui.EndCombo();
+        if not ok then error(err, 0); end
+    end
+    imgui.PopItemWidth();
+    flow(checkboxW('Hide known')); imgui.Checkbox('Hide known##xifedit_hk', f.hideKnown);
+    flow(checkboxW('At my levels')); imgui.Checkbox('At my levels##xifedit_lm', f.learnable);
+
+    local view = spellView();
+    local shown = math.min(#view, SHOW_MOST);
+    wrapped(string.format('%s spell%s%s', comma(#view), #view == 1 and '' or 's', #view > SHOW_MOST and
+        string.format(' - the first %d shown; narrow it down with the filters', SHOW_MOST) or ''), C.muted);
+    imgui.Separator();
+    for i = 1, shown do
+        local sp = view[i];
+        local x0, w = cursorX(), avail();
+        local key = 'spell:' .. sp.id;
+        local op = queued(key);
+        local able = canLearn(sp);
+        local label = sp.known and 'Forget' or 'Learn';
+        txt(sp.name, (sp.known or able) and C.text or C.muted);
+        if sp.known then same(); tag('known', 'sub'); end
+        if op then same(); tag('pending', 'pend'); end
+        atRight(x0, w, buttonW(label));
+        if button(label .. '##xifedit_sp' .. sp.id, op and 'pend' or (sp.known and 'ghost' or nil)) then
+            if op then
+                unqueue(key);
+            elseif sp.known then
+                enqueue({ key = key, action = 'forget ' .. sp.id, title = 'Forget ' .. sp.name });
+            else
+                enqueue({ key = key, action = 'spell ' .. sp.id, title = 'Learn ' .. sp.name,
+                          note = (not able) and ('No job of yours is at its level yet (' .. spellLevels(sp, 0) .. ').') or nil });
+            end
+        end
+        wrapped(spellLevels(sp, 0), C.muted);
+        imgui.Separator();
+    end
+end
+
+-------------------------------------------------------------------------------- skills, crafts, weapon skills
+local SKILL_NAMES = { [1] = 'Hand-to-Hand', [2] = 'Dagger', [3] = 'Sword', [4] = 'Great Sword', [5] = 'Axe',
+    [6] = 'Great Axe', [7] = 'Scythe', [8] = 'Polearm', [9] = 'Katana', [10] = 'Great Katana', [11] = 'Club',
+    [12] = 'Staff', [25] = 'Archery', [26] = 'Marksmanship', [27] = 'Throwing', [28] = 'Guard', [29] = 'Evasion',
+    [30] = 'Shield', [31] = 'Parry', [32] = 'Divine Magic', [33] = 'Healing Magic', [34] = 'Enhancing Magic',
+    [35] = 'Enfeebling Magic', [36] = 'Elemental Magic', [37] = 'Dark Magic', [38] = 'Summoning Magic',
+    [39] = 'Ninjutsu', [40] = 'Singing', [41] = 'String Instrument', [42] = 'Wind Instrument', [43] = 'Blue Magic',
+    [44] = 'Geomancy', [45] = 'Handbell' };
+local CRAFT_NAMES = { { 48, 'Fishing' }, { 49, 'Woodworking' }, { 50, 'Smithing' }, { 51, 'Goldsmithing' },
+    { 52, 'Clothcraft' }, { 53, 'Leathercraft' }, { 54, 'Bonecraft' }, { 55, 'Alchemy' }, { 56, 'Cooking' } };
+local CRAFT_RANKS = { [0] = 'Amateur', 'Recruit', 'Initiate', 'Novice', 'Apprentice', 'Journeyman', 'Craftsman',
+    'Artisan', 'Adept', 'Veteran' };
+
+local function table4(id, heads, widths, rows)
+    local flags = bit.bor(rawget(_G, 'ImGuiTableFlags_RowBg') or 0, rawget(_G, 'ImGuiTableFlags_BordersInnerH') or 0,
+                          rawget(_G, 'ImGuiTableFlags_SizingStretchProp') or 0);
+    if imgui.BeginTable(id, #heads, flags) then
+        local ok, err = pcall(function()
+            for i, h in ipairs(heads) do
+                if widths[i] then
+                    imgui.TableSetupColumn(h, rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, widths[i]);
+                else
+                    imgui.TableSetupColumn(h, rawget(_G, 'ImGuiTableColumnFlags_WidthStretch') or 0);
+                end
+            end
+            imgui.TableNextRow();
+            for _, h in ipairs(heads) do imgui.TableNextColumn(); subheading(h); end
+            rows();
+        end);
+        imgui.EndTable();
+        if not ok then error(err, 0); end
+    end
+end
+
+local function skillsTab()
+    heading('Skills');
+    card('##xifedit_skillall', 2, function()
+        scopeButtons('Raise every skill to the cap of:', 'skills', 'skills',
+            { main = 'Every skill to the cap of the main job', all = 'Every skill to the cap of your jobs' },
+            'Never lowers a skill.');
+        wrapped('A skill goes up to the best cap of your jobs at their levels: skill gained on one job stays.', C.muted);
+    end);
+
+    imgui.Spacing();
+    subheading('Combat and magic');
+    if #S.skills == 0 then wrapped('None of your jobs has a skill yet.', C.muted); end
+    local numW = textW('9999') + 2 * frameH() + 2 * PAD_X + 16;
+    table4('##xifedit_skills', { 'Skill', 'Now', 'Cap', 'Set' }, { nil, textW('Now  '), textW('Cap  '), numW }, function()
+        for _, sk in ipairs(S.skills) do
+            local name = SKILL_NAMES[sk.id] or ('Skill ' .. sk.id);
+            local key = 'skill:' .. sk.id;
+            imgui.TableNextRow();
+            imgui.TableNextColumn();
+            txt(name);
+            if queued(key) then same(); tag('pending', 'pend'); end
+            imgui.TableNextColumn(); txt(tostring(sk.now), sk.now >= sk.cap and sk.cap > 0 and C.ok or C.text);
+            imgui.TableNextColumn(); txt(tostring(sk.cap), C.muted);
+            imgui.TableNextColumn();
+            S.edit.skills[sk.id] = S.edit.skills[sk.id] or { sk.now };
+            local buf = S.edit.skills[sk.id];
+            imgui.PushItemWidth(numW);
+            if imgui.InputInt('##xifedit_sk' .. sk.id, buf, 1, 10) then
+                buf[1] = math.max(0, math.min(math.max(sk.cap, sk.now), buf[1]));
+                if buf[1] == sk.now then
+                    unqueue(key);
+                else
+                    enqueue({ key = key, value = buf[1], action = 'skill ' .. sk.id .. ' ' .. buf[1],
+                              title = name .. ' ' .. sk.now .. ' -> ' .. buf[1] });
+                end
+            end
+            imgui.PopItemWidth();
+        end
+    end);
+
+    imgui.Spacing();
+    subheading('Crafts');
+    local rule = S.craftRule;
+    if rule then
+        local used = 0;
+        for id, level in pairs(S.crafts) do
+            if id ~= 48 then used = used + math.max(0, level - rule.common); end
+        end
+        wrapped(string.format('Levels above %d are shared by the crafts other than fishing: %d in this world, %d used. ' ..
+            'The guild rank follows the level.', rule.common, rule.points, used), C.muted);
+    end
+    table4('##xifedit_crafts', { 'Craft', 'Level', 'Rank', 'Set' }, { nil, textW('Level  '), textW('Journeyman  '), numW }, function()
+        for _, cr in ipairs(CRAFT_NAMES) do
+            local id, name = cr[1], cr[2];
+            local level = S.crafts[id] or 0;
+            local key = 'craft:' .. id;
+            imgui.TableNextRow();
+            imgui.TableNextColumn();
+            txt(name);
+            if queued(key) then same(); tag('pending', 'pend'); end
+            imgui.TableNextColumn(); txt(tostring(level));
+            imgui.TableNextColumn(); txt(CRAFT_RANKS[math.max(0, math.ceil(level / 10) - 1)] or '', C.muted);
+            imgui.TableNextColumn();
+            S.edit.crafts[id] = S.edit.crafts[id] or { level };
+            local buf = S.edit.crafts[id];
+            imgui.PushItemWidth(numW);
+            if imgui.InputInt('##xifedit_cr' .. id, buf, 1, 10) then
+                buf[1] = math.max(0, math.min(100, buf[1]));
+                if buf[1] == level then
+                    unqueue(key);
+                else
+                    local rank = CRAFT_RANKS[math.max(0, math.ceil(buf[1] / 10) - 1)];
+                    enqueue({ key = key, value = buf[1], action = 'craft ' .. id .. ' ' .. buf[1],
+                              title = name .. ' ' .. level .. ' -> ' .. buf[1], auto = { 'Guild rank ' .. rank .. '.' } });
+                end
+            end
+            imgui.PopItemWidth();
+        end
+    end);
+
+    imgui.Spacing();
+    subheading('Weapon skills from quests');
+    wrapped('Learning one flags the quest that teaches it complete; forgetting it takes the quest back.', C.muted);
+    for _, w in ipairs(S.ws) do
+        local x0, wd = cursorX(), avail();
+        local name = prettyName(w.name:lower());
+        local key = 'ws:' .. w.name;
+        local op = queued(key);
+        local label = w.learned and 'Forget' or 'Learn';
+        txt(name, w.learned and C.text or C.muted);
+        if w.learned then same(); tag('learned', 'sub'); end
+        if op then same(); tag('pending', 'pend'); end
+        atRight(x0, wd, buttonW(label));
+        if button(label .. '##xifedit_ws' .. w.name, op and 'pend' or (w.learned and 'ghost' or nil)) then
+            if op then
+                unqueue(key);
+            else
+                enqueue({ key = key, action = 'ws ' .. w.name .. (w.learned and ' off' or ' on'),
+                          title = (w.learned and 'Forget ' or 'Learn ') .. name,
+                          auto = { 'Its quest flagged ' .. (w.learned and 'not started.' or 'complete.') } });
+            end
+        end
+    end
+end
+
+local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }, { 'bags', 'Bags', bagsTab },
+               { 'spells', 'Spells', spellsTab }, { 'skills', 'Skills', skillsTab } };
 
 -------------------------------------------------------------------------------- the window
 local function header()

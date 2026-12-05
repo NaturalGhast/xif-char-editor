@@ -4,6 +4,7 @@ server stood in for. Above all: nothing works anywhere but on the player's own w
     .venv\\Scripts\\python.exe -m pip install lupa
     .venv\\Scripts\\python.exe -m unittest tests.test_ingame
 """
+import re
 import os
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ except ImportError:                       # the tests need lupa; skip without it
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "ingame", "server", "xifedit.lua")
 ADDON = os.path.join(ROOT, "ingame", "addon", "xifedit", "xifedit.lua")
+SERVER_VERSION = re.search(r"^local VERSION = '([^']+)'", open(SERVER, encoding="utf-8").read(), re.M).group(1)
 
 
 def _read(path):
@@ -33,6 +35,13 @@ INSERT INTO `item_basic` VALUES (13000,0,'not_rare','not_rare','x',@GENERAL_TYPE
 INSERT INTO `item_basic` VALUES (65535,0,'gil','gil','x',@CURRENCY_TYPE,0,0,@NONE,0);
 """
 
+
+SPELL_SQL = (
+    "INSERT INTO `spell_list` VALUES (1,'cure',0x00000100030005000000000000000000000000050000,6,1,@ELEMENT_LIGHT,0,95,@SKILL_HEALING,8,2000,5000,7,7,1,2000,4,0,1.00,0,0,0,200,0,NULL,NULL,0);\n"
+    "INSERT INTO `spell_list` VALUES (160,'stone_ii',0x0000001A2300000000000000000000000000000000000,2,1,@ELEMENT_EARTH,0,4,@SKILL_ELEMENTAL,16,1500,6000,2,252,150,2000,0,155,1.00,0,0,0,200,0,NULL,NULL,0);\n"
+    "INSERT INTO `spell_list` VALUES (513,'venom_shell',0x0000000000000000000000000000000400000000000000,4,0,0,0,1,@SKILL_BLUE_MAGIC,86,3000,45000,0,0,513,2000,0,0,1.00,0,0,0,200,0,'TOAU',NULL,0);\n"
+    "INSERT INTO `spell_list` VALUES (144,'fire',0x0000000100000000000000000000000000000000000000,2,1,@ELEMENT_FIRE,0,4,@SKILL_ELEMENTAL,7,500,2000,2,252,144,2000,0,10,1.00,0,0,0,200,0,NULL,NULL,0);\n"
+    "INSERT INTO `spell_list` VALUES (298,'titan',0x0000000000000000000000000000014C0000000000000,3,0,0,0,1,@SKILL_SUMMONING,15,5000,9000,0,0,298,2000,0,0,1.00,0,0,0,200,0,NULL,NULL,0);\n")
 
 # the head of item_basic.sql: the auction house categories, named in their comments, end at @GENERAL_TYPE
 HEADER = """SET @NONE = 0; -- Zero means does not appear in AH at all
@@ -63,11 +72,13 @@ class ServerModuleTests(unittest.TestCase):
                        WHENCE_BLOWS_THE_WIND = 130, RIDING_ON_THE_CLOUDS = 131, SHATTERING_STARS = 132 },
                        ahtUrhgan = { THE_BEAST_WITHIN = 40, BREAKING_THE_BONDS_OF_FATE = 41 },
                        bastok = { ACHIEVING_TRUE_POWER = 85, BLADE_OF_DARKNESS = 73 },
-                       sandoria = { A_KNIGHTS_TEST = 60 }, windurst = { I_CAN_HEAR_A_RAINBOW = 50 },
+                       sandoria = { A_KNIGHTS_TEST = 60, OLD_WOUNDS = 41 }, windurst = { I_CAN_HEAR_A_RAINBOW = 50 },
                        otherAreas = { ELDER_MEMORIES = 20, THE_OLD_LADY = 21 } } } }
             xi.keyItem = { JOB_GESTURE_PALADIN = 1744, JOB_GESTURE_SUMMONER = 1752, JOB_GESTURE_DARK_KNIGHT = 1745 }
             xi.title = { TRIED_AND_TESTED_KNIGHT = 209, RAINBOW_WEAVER = 300, DARK_SIDER = 210 }
             xi.magic = { spell = { CARBUNCLE = 296 } }
+            xi.wsUnlock = { SAVAGE_BLADE = 5 }
+            xi.settings.map = { CRAFT_COMMON_CAP = 600, CRAFT_SPECIALIZATION_POINTS = 400 }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
             coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
@@ -129,6 +140,19 @@ class ServerModuleTests(unittest.TestCase):
                 function p:addSpell(sp) self.spells[sp] = true end
                 function p:getAutomatonName() return 'x' end
                 function p:getPet() return nil end
+                function p:delSpell(sp) self.spells[sp] = nil end
+                p.skills, p.ranks, p.ws, p.spellCalls = {}, {}, {}, 0
+                local caps = { [4] = { [12] = 3, [36] = 3, [37] = 2 }, [5] = { [3] = 2, [36] = 2 } }   -- per level
+                function p:getMaxSkillLevel(level, job, id) return math.floor((caps[job] and caps[job][id] or 0) * level) end
+                function p:getCharSkillLevel(id) return self.skills[id] or 0 end
+                function p:setSkillLevel(id, v) self.skills[id] = v end
+                function p:getSkillRank(id) return self.ranks[id] or 0 end
+                function p:setSkillRank(id, r) self.ranks[id] = r end
+                function p:hasLearnedWeaponskill(w) return self.ws[w] == true end
+                function p:addLearnedWeaponskill(w) self.ws[w] = true end
+                function p:delLearnedWeaponskill(w) self.ws[w] = nil end
+                local add = p.addSpell
+                function p:addSpell(sp, opts) self.spellCalls = self.spellCalls + 1; self.lastOpts = opts; add(self, sp) end
                 function p:getStorageItem(bag, slot)
                     local s = self.stored[bag .. ':' .. slot]
                     if not s then return nil end
@@ -147,6 +171,10 @@ class ServerModuleTests(unittest.TestCase):
             GetItemByID = function(id) return { getReqLvl = function() return id == 12345 and 99 or 0 end } end
         """)
         self.module = self.lua.execute(_read(SERVER))
+        self.spells = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False, encoding="utf-8")
+        self.spells.write(SPELL_SQL)
+        self.spells.close()
+        self.module.paths["spells"] = self.spells.name
         self.items = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False, encoding="utf-8")
         self.items.write(ITEM_SQL)
         self.items.close()
@@ -167,10 +195,13 @@ class ServerModuleTests(unittest.TestCase):
         return said
 
     def test_owner_on_a_private_world(self):
-        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.5|private"])
+        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|" + SERVER_VERSION + "|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
         self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18",
                                 "xifedit:unlocked|WAR,MNK,WHM,BLM,RDM,THF|1|WAR,MNK,WHM,BLM,RDM,THF,PLD,DRK,BST,BRD,RNG,SAM,NIN,DRG,SMN",
+                                "xifedit:skills|3=0/36,12=0/111,36=0/111,37=0/74",
+                                "xifedit:crafts|60/40,48=0,49=0,50=0,51=0,52=0,53=0,54=0,55=0,56=0",
+                                "xifedit:ws|SAVAGE_BLADE=0", "xifedit:eras|",
                                 "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
 
     # ---- the edits
@@ -347,6 +378,62 @@ class ServerModuleTests(unittest.TestCase):
         self.assertTrue(self.run_cmd("give 9091 1 0 force", player=p)[0].startswith("xifedit:done|1 x broken"))
         self.assertEqual(p.bag[9091], 2)
 
+    def test_learn_a_spell_at_a_jobs_level(self):
+        p = self.player()                                                  # BLM 37, RDM 18
+        self.assertEqual(self.run_cmd("spell 160", player=p)[0], "xifedit:done|Spell Stone II learned.")
+        self.assertTrue(p.spells[160])
+        said = self.run_cmd("spell 1", player=p)                          # cure: WHM 1, RDM 3 - RDM is 18
+        self.assertEqual(said[0], "xifedit:done|Spell Cure learned.")
+        p.levels[5] = 0
+        p.spells[1] = None
+        said = self.run_cmd("spell 1", player=p)
+        self.assertTrue(said[0].startswith("xifedit:need|No job of yours can learn Cure yet (needs WHM 1, RDM 3, PLD 5)"), said[0])
+        self.assertTrue(self.run_cmd("spell 1 force", player=p)[0].startswith("xifedit:done|Spell Cure learned."))
+        self.assertTrue(self.run_cmd("spell 513", player=p)[0].startswith("xifedit:error|Spell 513 doesn't exist in this world's era"))
+        self.assertEqual(self.run_cmd("forget 160", player=p)[0], "xifedit:done|Spell Stone II forgotten.")
+        self.assertIsNone(p.spells[160])
+
+    def test_learn_every_spell_the_levels_allow(self):
+        p = self.player()
+        said = self.run_cmd("spells all", player=p)
+        self.assertEqual(said[0], "xifedit:done|Learned 3 spells available at the current levels of every unlocked job (BLM 2, RDM 1).")
+        self.assertEqual(p.spellCalls, 3)
+        self.assertTrue(p.lastOpts.sendUpdate)                            # one spell list to the game, at the end
+        self.assertIsNone(p.spells[298])                                  # Titan comes from a quest
+        self.assertTrue(self.run_cmd("spells main", player=p)[0].startswith("xifedit:done|No new spells: the main job (BLM 37) already knows"))
+        self.assertTrue(self.run_cmd("spells PLD", player=p)[0].startswith("xifedit:error|PLD is locked"))
+
+    def test_skills_to_what_the_jobs_allow(self):
+        p = self.player()                                                  # staff: BLM 37 x 3 = 111
+        self.assertEqual(self.run_cmd("skill 12 100", player=p)[0], "xifedit:done|Staff skill 0 -> 100.")
+        self.assertEqual(p.skills[12], 1000)
+        said = self.run_cmd("skill 12 200", player=p)
+        self.assertEqual(said[0], "xifedit:error|Staff goes up to 111 for you (BLM 37 is your best job for it). Raise a job for more.")
+        self.assertTrue(self.run_cmd("skill 1 5", player=p)[0].startswith("xifedit:error|Unknown skill 1"))
+        self.assertEqual(self.run_cmd("skill 12 3", player=p)[0], "xifedit:done|Staff skill 100 -> 3.")   # lowering is fine
+        said = self.run_cmd("skills all", player=p)
+        self.assertEqual(said[0], "xifedit:done|Raised 4 skills to the cap of every unlocked job: Sword 36, Staff 111, Elemental Magic 111, Dark Magic 74.")
+
+    def test_crafts_with_their_rank_and_shared_levels(self):
+        p = self.player()
+        self.assertEqual(self.run_cmd("craft 50 65", player=p)[0], "xifedit:done|Smithing 0 (Amateur) -> 65 (Craftsman).")
+        self.assertEqual((p.skills[50], p.ranks[50]), (650, 6))
+        self.run_cmd("craft 51 90", player=p)                             # 5 + 30 levels above 60 of 40
+        said = self.run_cmd("craft 52 70", player=p)
+        self.assertEqual(said[0], "xifedit:error|Crafts above level 60 share 40 levels in this world: Clothcraft 70 would need 45. Lower another craft first.")
+        self.assertEqual(self.run_cmd("craft fishing 100", player=p)[0], "xifedit:done|Fishing 0 (Amateur) -> 100 (Veteran).")
+        self.assertTrue(self.run_cmd("craft 50 101", player=p)[0].startswith("xifedit:error|A craft goes from 0 to 100"))
+
+    def test_weapon_skill_with_its_quest(self):
+        p = self.player()
+        said = self.run_cmd("ws SAVAGE_BLADE on", player=p)
+        self.assertEqual(said[0], "xifedit:done|Weapon skill Savage Blade learned. The quest that teaches it flagged complete.")
+        self.assertTrue(p.ws[5] and p.quests["0:41"])
+        self.run_cmd("ws SAVAGE_BLADE off", player=p)
+        self.assertIsNone(p.ws[5])
+        self.assertIsNone(p.quests["0:41"])
+        self.assertTrue(self.run_cmd("ws ASURAN_FISTS on", player=p)[0].startswith("xifedit:error|No quest of this world teaches"))
+
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
         said = self.run_cmd("give 4096 1")
@@ -458,10 +545,11 @@ class AddonTests(unittest.TestCase):
                             [9091] = { Name = { 'Rare Rod' }, StackSize = 1, Flags = 0xC000 } }
             AshitaCore.GetResourceManager = function() return { GetItemById = function(self, id) return items[id] end } end
             bags = { [0] = { max = 81, items = {} }, [5] = { max = 81, items = { [2] = { Id = 4112, Count = 3, Flags = 0 } } } }
+            known = {}
             AshitaCore.GetMemoryManager = function() return { GetInventory = function() return {
                 GetContainerCountMax = function(self, bag) return bags[bag] and bags[bag].max or 0 end,
                 GetContainerItem = function(self, bag, slot) return bags[bag] and bags[bag].items[slot] or { Id = 0 } end,
-            } end } end
+            } end, GetPlayer = function() return { HasSpell = function(self, id) return known[id] == true end } end } end
             moved = {}
             local pm = AshitaCore.GetPacketManager()
             local add = pm.AddOutgoingPacket
@@ -606,6 +694,54 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(self.sent(lua)[-1], "!xifedit unlock DRK force")
         lua.execute("hear({ 'done|DRK unlocked.' }); state(); frame()")
         self.assertIn("DRK unlocked.", list(lua.globals().drawn.values()))
+
+    def test_spells_tab_lists_the_era_and_queues(self):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "server", "sql"))
+        os.makedirs(os.path.join(root, "Ashita"))
+        with open(os.path.join(root, "server", "sql", "item_basic.sql"), "w", encoding="utf-8") as f:
+            f.write(ITEM_SQL)
+        with open(os.path.join(root, "server", "sql", "spell_list.sql"), "w", encoding="utf-8") as f:
+            f.write(SPELL_SQL)
+        try:
+            lua = self.window(os.path.join(root, "Ashita") + os.sep)
+            lua.execute("known[1] = true; hear({ 'eras|ROTZ,COP' }); state(); frame({ 'Spells' }); frame()")
+            drawn = list(lua.globals().drawn.values())
+            self.assertIn("Cure", drawn)
+            self.assertIn("Stone II", drawn)
+            self.assertNotIn("Venom Shell", drawn)                        # a TOAU spell, and the era has no TOAU
+            self.assertIn("WHM 1  RDM 3  PLD 5  SCH 5", drawn)             # every job: this window has no era line
+            lua.execute("frame({ 'Learn##xifedit_sp160', 'Forget##xifedit_sp1' }); frame()")
+            drawn = list(lua.globals().drawn.values())
+            self.assertIn("1. Forget Cure", drawn)
+            self.assertIn("2. Learn Stone II", drawn)
+            self.assertIn("No job of yours is at its level yet (BLM 26  RDM 35).", drawn)   # BLM 5 in this window
+            lua.execute("frame({ 'Every job##xifedit_spellsall' }); frame({ 'Apply' })")
+            self.assertEqual(self.sent(lua)[-1], "!xifedit forget 1")
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_skills_tab_skills_crafts_and_weapon_skills(self):
+        lua = self.window()
+        lua.execute("hear({ 'char|A|BLM|5|-|0|10|50', 'jobs|BLM=5', 'skills|12=10/15,36=0/15', "
+                    "'crafts|60/40,48=0,49=0,50=12,51=0,52=0,53=0,54=0,55=0,56=0', 'ws|SAVAGE_BLADE=0,ASURAN_FISTS=1', "
+                    "'eras|', 'rules|75|50,55,60|999999999', 'end|state' }); frame({ 'Skills' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        for text in ("Staff", "Elemental Magic", "Smithing", "Recruit", "Savage Blade", "Asuran Fists"):
+            self.assertIn(text, drawn)
+        lua.execute("typed['##xifedit_sk12'] = 500; typed['##xifedit_cr50'] = 45; frame(); typed = {}")
+        lua.execute("frame({ 'Learn##xifedit_wsSAVAGE_BLADE', 'Forget##xifedit_wsASURAN_FISTS' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("1. Staff 10 -> 15", drawn)                        # no more than the cap
+        self.assertIn("2. Smithing 12 -> 45", drawn)
+        self.assertIn("Guild rank Apprentice.", drawn)
+        self.assertIn("3. Learn Savage Blade", drawn)
+        self.assertIn("4. Forget Asuran Fists", drawn)
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit skill 12 15")
+        lua.execute("hear({ 'done|Staff skill 10 -> 15.' }); state()")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit craft 50 45")
 
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()
