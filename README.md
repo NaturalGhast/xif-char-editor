@@ -139,9 +139,11 @@ Other options: `--db-port <port>` and `--backup-dir <folder>`.
 
 The app keeps its settings and a log in `%LOCALAPPDATA%\XIForeverCharEditor`.
 
-## In the game (early preview)
+## In the game (preview)
 
-An in-game version is being built in [`ingame/`](ingame/README.md): an Ashita add-on and a small server module. It works only on your own XI: Forever Offline world on this PC, never over a network connection, and for now it only shows the character.
+The editor also runs as a window inside the game, in [`ingame/`](ingame/README.md): an Ashita add-on and a small server module. It has the desktop app's tabs and rules, as far as the server can change them while you play, and works only on your own XI: Forever Offline world on this PC, never over a network connection.
+
+![The in-game editor: the Jobs tab, with changes waiting in Pending changes](docs/ingame/01-jobs-and-pending-changes.png)
 
 ## For developers
 
