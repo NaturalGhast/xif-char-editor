@@ -86,7 +86,12 @@ function describe(r) {
     case "remove_item": return `Remove ${r.label || "item"} (${c.containers.find((x) => x.id === r.container)?.name} slot ${r.slot})`;
     case "delivery_send": return r.item === "gil" ? `Send ${num(r.qty)} gil → delivery box (from ${r.sender || "Moogle"})`
       : `Send ${r.qty} × ${r.label || r.item} → delivery box (from ${r.sender || "Moogle"})`;
-    case "delivery_remove": return `Take ${r.label || "item"} out of the delivery box`;
+    case "delivery_remove": return `Remove ${r.label || "item"} from the delivery box (deleted)`;
+    case "delivery_collect": return `Collect ${r.label || "item"} from the delivery box → ${/ gil$/.test(r.label || "") ? "gil" : "Inventory"}`;
+    case "delivery_collect_all": return r.slots ? `Collect ${r.slots.length} selected deliver${r.slots.length > 1 ? "ies" : "y"} → Inventory`
+      : "Collect everything in the delivery box → Inventory";
+    case "delivery_remove_all": return r.slots ? `Remove ${r.slots.length} selected deliver${r.slots.length > 1 ? "ies" : "y"} (deleted)`
+      : "Remove everything from the delivery box (deleted)";
     case "delivery_renumber": return "Repair the delivery box numbering";
     case "delivery_collect_gil": return "Collect the gil waiting in the delivery box";
     case "set_fame": return `${c.fame_areas.find((x) => x.key === r.area)?.name} fame → level ${r.level}`;
@@ -138,7 +143,8 @@ function keyOf(r) {
     case "remove_item": return `rm:${r.container}:${r.slot}`;
     case "add_item": return null;
     case "delivery_send": return null;
-    case "delivery_remove": return `drm:${r.slot}`;
+    case "delivery_remove": case "delivery_collect": return `dbox:${r.slot}`;
+    case "delivery_collect_all": case "delivery_remove_all": return r.slots ? null : "dbox:all";
     case "delivery_renumber": return "drn";
     case "delivery_collect_gil": return "dcg";
     case "learn_all": return "la:" + r.scope;
@@ -165,6 +171,9 @@ function enqueue(r) {
   // "all" replaces each single outpost / portal queued before it
   if (r.op === "outpost" && r.region === "all") S.queue = S.queue.filter((x) => x.op !== "outpost");
   if (r.op === "runic_portal" && r.portal === "all") S.queue = S.queue.filter((x) => x.op !== "runic_portal");
+  // everything in the delivery box replaces each delivery queued one by one (or a batch of them)
+  if ((r.op === "delivery_collect_all" || r.op === "delivery_remove_all") && !r.slots)
+    S.queue = S.queue.filter((x) => !["delivery_collect", "delivery_remove", "delivery_collect_all", "delivery_remove_all"].includes(x.op));
   for (const [op, f] of [["home_point", "point"], ["survival_guide", "guide"], ["attachment", "item"]])
     if (r.op === op && r[f] === "all") S.queue = S.queue.filter((x) => x.op !== op || x === r);
   S.queue.push(r);
@@ -385,13 +394,30 @@ function deliveryCard() {
   const s = S.state;
   const inc = s.delivery.filter((d) => d.box === 1), out = s.delivery.filter((d) => d.box === 2);
   const what = (d) => d.item === 65535 ? `${num(d.qty)} gil` : `${esc(d.name)}${d.qty > 1 ? ` × ${d.qty}` : ""}`;
+  const sel = (S.ui.dsel ||= []).filter((n) => inc.some((d) => d.slot === n));
+  S.ui.dsel = sel;
+  // what the queue already does with a delivery: "collect", "remove" or nothing
+  const fate = (slot) => {
+    const r = queued((r) => ["delivery_collect", "delivery_remove"].includes(r.op) && r.slot === slot)
+      || queued((r) => ["delivery_collect_all", "delivery_remove_all"].includes(r.op) && (!r.slots || r.slots.includes(slot)));
+    return r ? (r.op.startsWith("delivery_collect") ? "collect" : "remove") : null;
+  };
   const rows = inc.map((d) => {
-    const rq = queued((r) => r.op === "delivery_remove" && r.slot === d.slot);
+    const f = fate(d.slot);
     const label = d.item === 65535 ? `${num(d.qty)} gil` : `${d.name}${d.qty > 1 ? ` × ${d.qty}` : ""}`;
-    return `<div class="item ${rq ? "pending" : ""}"><span class="grow">${what(d)} <span class="muted small">from ${esc(d.sender || "?")}</span>
-      ${d.waiting ? '<span class="tag">waiting for room</span>' : ""}</span>
-      <button class="danger" data-drm="${d.slot}" data-label="${esc(label)}" ${rq ? "disabled" : ""}>Remove</button></div>`;
+    return `<div class="item ${f ? "pending" : ""}"><input type="checkbox" data-dsel="${d.slot}" ${sel.includes(d.slot) ? "checked" : ""} ${f ? "disabled" : ""}>
+      <span class="grow">${what(d)} <span class="muted small">from ${esc(d.sender || "?")}</span>
+      ${d.waiting ? '<span class="tag">waiting for room</span>' : ""}${f ? `<span class="tag">${f === "collect" ? "to collect" : "to remove"}</span>` : ""}</span>
+      <button data-dcl="${d.slot}" data-label="${esc(label)}" ${f === "collect" ? "disabled" : ""}>Collect</button>
+      <button class="danger" data-drm="${d.slot}" data-label="${esc(label)}" ${f === "remove" ? "disabled" : ""}>Remove</button></div>`;
   }).join("");
+  const allQ = queued((r) => ["delivery_collect_all", "delivery_remove_all"].includes(r.op) && !r.slots);
+  const batch = inc.length ? `<div class="row">
+      <button id="dColAll" ${allQ && allQ.op === "delivery_collect_all" ? "disabled" : ""}>Collect all</button>
+      <button id="dRmAll" class="danger" ${allQ && allQ.op === "delivery_remove_all" ? "disabled" : ""}>Remove all</button>
+      ${sel.length ? `<span class="muted small">${sel.length} selected:</span><button id="dColSel">Collect selected</button>
+        <button id="dRmSel" class="danger">Remove selected</button><button id="dSelNone">Clear</button>`
+        : '<span class="muted small">or tick deliveries to collect or remove just those</span>'}</div>` : "";
   const sent = out.map((d) => `<div class="item"><span class="grow">${what(d)}</span><span class="muted small">${d.received ? "taken by the other side" : d.sent ? "sent" : "not sent yet"}</span></div>`).join("");
   return `<div class="card"><h3>Delivery box <span class="muted small">${inc.length} to take out</span></h3>
     ${s.delivery_unreadable ? `<div class="error">${s.delivery_unreadable} item${s.delivery_unreadable > 1 ? "s are" : " is"} numbered past 255 in the box, where the
@@ -399,12 +425,14 @@ function deliveryCard() {
       <button id="dFix" ${queued((r) => r.op === "delivery_renumber") ? "disabled" : ""}>Repair numbering</button></div>` : ""}
     ${s.delivery_gil[0] ? `<div class="row"><button id="dCollect" ${queued((r) => r.op === "delivery_collect_gil") ? "disabled" : ""}>Collect ${num(s.delivery_gil[1])} gil</button>
       <span class="muted small">from ${s.delivery_gil[0]} deliver${s.delivery_gil[0] > 1 ? "ies" : "y"} (auction sales, mostly), straight into ${esc(s.name)}'s gil</span></div>` : ""}
+    ${batch}
     ${rows ? `<div class="list">${rows}</div>` : '<p class="muted small">Nothing in the incoming box.</p>'}
     <div class="row"><label>Send gil <input id="dGil" type="number" min="1" max="999999999" style="width:150px"></label>
       <button id="dGilSend">Send</button><span class="muted small">from ${esc(S.ui.sender || "Moogle")}</span></div>
     ${sent ? `<h4>Sent by ${esc(s.name)}</h4><div class="list">${sent}</div><p class="muted small">The outgoing box is shown only: those items are on their way to other characters.</p>` : ""}
-    <p class="muted small">The box shows 8 at a time; the rest wait for room (marked) and move up as it empties. Removing an item deletes it:
-      it isn't put in a bag. To give items by mail, pick "Delivery box" under Give items.</p></div>`;
+    <p class="muted small">The box shows 8 at a time; the rest wait for room (marked) and move up as it empties. Collect takes a delivery
+      out the way the game does: into the Inventory (gil into the gil), keeping its charges; what doesn't fit, or a second Rare item,
+      stays in the box. Remove deletes it. To give items by mail, pick "Delivery box" under Give items.</p></div>`;
 }
 
 const TABS = {
@@ -855,6 +883,18 @@ const TABS = {
       const snd = $("#itemSender", p);
       if (snd) snd.onchange = (e) => S.ui.sender = e.target.value.trim();
       p.querySelectorAll("[data-drm]").forEach((b) => b.onclick = () => enqueue({ op: "delivery_remove", slot: +b.dataset.drm, label: b.dataset.label }));
+      p.querySelectorAll("[data-dcl]").forEach((b) => b.onclick = () => enqueue({ op: "delivery_collect", slot: +b.dataset.dcl, label: b.dataset.label }));
+      p.querySelectorAll("[data-dsel]").forEach((cb) => cb.onchange = () => {
+        const n = +cb.dataset.dsel;
+        S.ui.dsel = cb.checked ? [...new Set([...S.ui.dsel, n])] : S.ui.dsel.filter((x) => x !== n);
+        render();
+      });
+      const dbatch = (id, make) => { const b = $(id, p); if (b) b.onclick = make; };
+      dbatch("#dColAll", () => enqueue({ op: "delivery_collect_all" }));
+      dbatch("#dRmAll", () => enqueue({ op: "delivery_remove_all" }));
+      dbatch("#dColSel", () => { const slots = [...S.ui.dsel].sort((a, b) => a - b); S.ui.dsel = []; enqueue({ op: "delivery_collect_all", slots }); });
+      dbatch("#dRmSel", () => { const slots = [...S.ui.dsel].sort((a, b) => a - b); S.ui.dsel = []; enqueue({ op: "delivery_remove_all", slots }); });
+      dbatch("#dSelNone", () => { S.ui.dsel = []; render(); });
       const fix = $("#dFix", p);
       if (fix) fix.onclick = () => enqueue({ op: "delivery_renumber" });
       const col = $("#dCollect", p);

@@ -509,6 +509,54 @@ class EditorTests(unittest.TestCase):
         finally:
             self._clear_delivery()
 
+    def test_delivery_collect(self):
+        """Collect takes a delivery out the way the game does: into the inventory (gil into the gil), with its charges."""
+        self._clear_delivery()
+        held = lambda s, bag=None: [i for b in s["bags"] if bag is None or b["id"] == bag for i in b["items"]]
+        try:
+            self.svc.apply(self.char, [{"op": "delivery_send", "item": 4116, "qty": 3},          # Hi-Potion
+                                       {"op": "delivery_send", "item": "gil", "qty": 700},
+                                       {"op": "delivery_send", "item": 4116, "qty": 2},
+                                       {"op": "delivery_send", "item": 16555, "qty": 1}])        # Ridill (Rare)
+            s = self.svc.state(self.char)
+            inc = {d["item"]: d for d in s["delivery"] if d["box"] == 1}
+            gil0 = s["gil"]
+            have0 = sum(i["qty"] for i in held(s, 0) if i["item"] == 4116)
+            # one by one
+            r = self.svc.apply(self.char, [{"op": "delivery_collect", "slot": inc[65535]["slot"]}])
+            self.assertTrue(r["written"])
+            s = self.svc.state(self.char)
+            self.assertEqual(s["gil"], gil0 + 700)
+            self.assertEqual(sum(d["qty"] for d in s["delivery"] if d["item"] == 4116), 5)
+            self.assertEqual(sum(1 for d in s["delivery"] if d["item"] == 65535), 0)
+            self.assertEqual([d["slot"] for d in s["delivery"]], list(range(8, 8 + len(s["delivery"]))))   # from 8 again
+            # selected ones, then the rest
+            potions = [d["slot"] for d in s["delivery"] if d["item"] == 4116]
+            self.svc.apply(self.char, [{"op": "delivery_collect_all", "slots": potions}])
+            s = self.svc.state(self.char)
+            self.assertEqual(sum(i["qty"] for i in held(s, 0) if i["item"] == 4116), have0 + 5)
+            self.assertEqual([d["item"] for d in s["delivery"]], [16555])
+            # a Rare one the character already holds stays (collect all) or needs the bypass (collect)
+            holds = any(i["item"] == 16555 for i in held(s))
+            if not holds:
+                self.svc.apply(self.char, [{"op": "delivery_collect_all"}])
+                self.assertEqual(self.svc.state(self.char)["delivery"], [])
+                self.assertTrue(any(i["item"] == 16555 for i in held(self.svc.state(self.char))))
+                self.svc.apply(self.char, [{"op": "delivery_send", "item": 16555, "qty": 1}], {"bypass": ["rare:16555"]})
+            slot = self.svc.state(self.char)["delivery"][0]["slot"]
+            p = self.plan({"op": "delivery_collect", "slot": slot})
+            self.assertEqual(p["errors"][0]["req"], "rare:16555")
+            p = self.plan({"op": "delivery_collect_all"})
+            self.assertFalse(p["errors"])
+            self.assertTrue(any("Rare" in l["text"] for l in p["log"]))
+            # remove all
+            self.svc.apply(self.char, [{"op": "delivery_send", "item": "gil", "qty": 5}, {"op": "delivery_remove_all"}])
+            self.assertEqual([d["item"] for d in self.svc.state(self.char)["delivery"]], [65535])     # what this batch sent stays
+            self.svc.apply(self.char, [{"op": "delivery_remove_all"}])
+            self.assertEqual(self.svc.state(self.char)["delivery"], [])
+        finally:
+            self._clear_delivery()
+
     def test_merit_points_fit_one_byte(self):
         self.assertLessEqual(self.svc.rules.max_merit_points, 255)
 

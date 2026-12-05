@@ -222,11 +222,12 @@ class Character:
         c.merits = {int(m): int(u) for m, u in cur.fetchall() if int(u or 0) > 0}
 
         # 1.2: the delivery box, both boxes (a new row has slot None: the server's trigger numbers it)
-        cur.execute("SELECT box, slot, itemid, quantity, senderid, sender, received, sent FROM delivery_box "
+        cur.execute("SELECT box, slot, itemid, quantity, senderid, sender, received, sent, extra FROM delivery_box "
                     "WHERE charid = ? ORDER BY box, slot", (c.charid,))
         c.delivery = [{"box": int(b), "slot": int(s), "orig": int(s), "item": int(i), "qty": int(q), "senderid": int(sid or 0),
-                       "sender": str(snd or ""), "received": int(rcv or 0), "sent": int(st or 0)}
-                      for b, s, i, q, sid, snd, rcv, st in cur.fetchall()]
+                       "sender": str(snd or ""), "received": int(rcv or 0), "sent": int(st or 0),
+                       "extra": None if ex is None else bytes(ex)}
+                      for b, s, i, q, sid, snd, rcv, st, ex in cur.fetchall()]
         c.clear_var_prefixes = set()
         conn.rollback()
         return c
@@ -1154,18 +1155,155 @@ class Editor:
             self.warn(f"{row['sender'] or 'The sender'} is a character of this world: their own outgoing box may still "
                       f"list it as sent.")
 
+    def _delivery_what(self, row):
+        if row["item"] == R.GIL_ITEM:
+            return f"{row['qty']:,} gil"
+        item = self.cat.item(self.conn, row["item"])
+        return f"{row['qty']} x {R.pretty(item['name']) if item else row['item']}"
+
+    def _delivery_incoming(self):
+        """What waits in the incoming box (not what this batch sends), shown first, then in the order it waits."""
+        return sorted((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and not d.get("new")), key=lambda d: d["slot"])
+
+    def _delivery_bag(self, container):
+        container = int(container)
+        if container not in R.CONTAINERS:
+            raise EditError("Pick one of the character's bags.")
+        if self.c.bag_sizes.get(container, 0) <= 0:
+            raise EditError(f"{self.c.name} has no {R.CONTAINERS[container][0]} (it isn't open for this character).")
+        return container
+
+    def _delivery_rare_held(self, row):
+        """The item's name, if it is Rare and the character holds one in a bag already."""
+        if row["item"] == R.GIL_ITEM:
+            return None
+        item = self.cat.item(self.conn, row["item"])
+        if item and item["flags"] & R.ITEM_FLAG_RARE and any(r["item"] == row["item"] for r in self.c.items.values()):
+            return R.pretty(item["name"])
+        return None
+
+    def _delivery_put(self, row, container):
+        """Puts a delivery in the bag (gil: in the character's gil), as the game does when it is taken out: with its
+        charges and other extra data, topping up a plain stack first. Returns why it can't (None: done)."""
+        c = self.c
+        if row["item"] == R.GIL_ITEM:
+            if c.gil + row["qty"] > R.GIL_MAX:
+                return f"{c.name} would go past {R.GIL_MAX:,} gil"
+            c.gil += row["qty"]
+            return None
+        item = self.cat.item(self.conn, row["item"])
+        stack = item["stack"] if item else 1
+        extra = bytes(row.get("extra") or b"").ljust(24, b"\0")[:24]
+        tops, left = [], row["qty"]
+        if stack > 1 and not any(extra):
+            for (loc, _), r in sorted(c.items.items()):
+                if loc == container and r["item"] == row["item"] and r["qty"] < stack and not any(r["extra"] or b""):
+                    put = min(stack - r["qty"], left)
+                    tops.append((r, put))
+                    left -= put
+                    if not left:
+                        break
+        slot = None
+        if left:
+            used = {s for (loc, s) in c.items if loc == container} | ({0} if container == 0 else set())
+            slot = next((s for s in range(1, c.bag_sizes.get(container, 0) + 1) if s not in used), None)
+            if slot is None:
+                return f"the {R.CONTAINERS[container][0]} is full"
+        for r, put in tops:
+            r["qty"] += put
+        if slot is not None:
+            c.items[(container, slot)] = {"item": row["item"], "qty": left, "extra": extra}
+        return None
+
+    def delivery_collect(self, slot, container=0):
+        """Takes one delivery out of the box into a bag (gil: into the character's gil), as the game would."""
+        c = self.c
+        row = next((d for d in c.delivery if d["box"] == R.DELIVERY_IN and d.get("orig") == int(slot) and not d.get("new")), None)
+        if row is None:
+            return
+        container = self._delivery_bag(container)
+        what = self._delivery_what(row)
+        rare = self._delivery_rare_held(row)
+        if rare:
+            self._require(f"rare:{row['item']}", False,
+                          f"{rare} is Rare and {c.name} already has one: the game won't hand out a second. Bypass the "
+                          f"requirement to collect it anyway.", f"{rare} is Rare (a character normally holds only one).")
+        why = self._delivery_put(row, container)
+        if why:
+            raise EditError(f"{what} can't be collected: {why}.")
+        c.delivery.remove(row)
+        self._delivery_tidy()
+        self.change(f"{what} from {row['sender'] or 'someone'} collected from the delivery box into "
+                    f"{f'the gil ({c.gil:,} now)' if row['item'] == R.GIL_ITEM else 'the ' + R.CONTAINERS[container][0]}.")
+        if row["senderid"]:
+            self.warn(f"{row['sender'] or 'The sender'} is a character of this world: their own outgoing box may still "
+                      f"list it as sent.")
+
+    def delivery_collect_all(self, container=0, slots=None):
+        """Takes every delivery (or those numbered in `slots`) out of the box, as far as there is room. What doesn't fit,
+        or a second Rare one, stays in the box."""
+        c = self.c
+        container = self._delivery_bag(container)
+        rows = self._delivery_incoming()
+        if slots is not None:
+            want = {int(s) for s in slots}
+            rows = [d for d in rows if d["orig"] in want]
+        got, gil, stays, rares, by_char = 0, 0, {}, [], False
+        for row in rows:
+            rare = self._delivery_rare_held(row)
+            if rare:
+                rares.append(rare)
+                continue
+            why = self._delivery_put(row, container)
+            if why:
+                stays[why] = stays.get(why, 0) + 1
+                continue
+            c.delivery.remove(row)
+            got += 1
+            gil += row["qty"] if row["item"] == R.GIL_ITEM else 0
+            by_char = by_char or bool(row["senderid"])
+        if got:
+            self._delivery_tidy()
+            self.change(f"{got} deliver{'ies' if got != 1 else 'y'} collected from the delivery box into the "
+                        f"{R.CONTAINERS[container][0]}{f' ({gil:,} gil of it into the gil, {c.gil:,} now)' if gil else ''}.")
+        for why, n in stays.items():
+            self.warn(f"{n} deliver{'ies' if n != 1 else 'y'} stay in the delivery box: {why}.")
+        if rares:
+            self.warn(f"Stays in the delivery box (Rare, and {c.name} already has one): {', '.join(sorted(set(rares)))}.")
+        if by_char:
+            self.warn("Some of it came from characters of this world: their own outgoing boxes may still list it as sent.")
+
+    def delivery_remove_all(self, slots=None):
+        """Deletes every delivery (or those numbered in `slots`) from the box, without putting them anywhere."""
+        c = self.c
+        rows = self._delivery_incoming()
+        if slots is not None:
+            want = {int(s) for s in slots}
+            rows = [d for d in rows if d["orig"] in want]
+        if not rows:
+            return
+        for d in rows:
+            c.delivery.remove(d)
+        self._delivery_tidy()
+        gil = sum(d["qty"] for d in rows if d["item"] == R.GIL_ITEM)
+        self.change(f"{len(rows)} deliver{'ies' if len(rows) != 1 else 'y'} taken out of the delivery box (gone, not put "
+                    f"in a bag){f', {gil:,} gil among them' if gil else ''}.")
+        if any(d["senderid"] for d in rows):
+            self.warn("Some of it came from characters of this world: their own outgoing boxes may still list it as sent.")
+
     def _delivery_tidy(self, quiet=False):
         """Numbers what waits behind the 8 shown from 8 up again, with no gaps. The server's trigger numbers each new
         delivery one past the highest, so while the box stays full the numbers only climb, and the server reads them as
         one byte: past 255 a waiting row can't be moved up or taken out. Returns (renumbered, waiting)."""
         waiting = sorted((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and not d.get("new")
                           and d["slot"] >= R.DELIVERY_SHOWN), key=lambda d: d["slot"])
-        moved = 0
+        moved, unreadable = 0, False
         for n, d in enumerate(waiting):
             if d["slot"] != R.DELIVERY_SHOWN + n:
+                unreadable = unreadable or d["slot"] > R.DELIVERY_SLOT_MAX
                 d["slot"] = R.DELIVERY_SHOWN + n
                 moved += 1
-        if moved and not quiet and not getattr(self, "_tidy_noted", False):
+        if unreadable and not quiet and not getattr(self, "_tidy_noted", False):     # closing up after a take: said nothing
             self._tidy_noted = True
             self.auto(f"The {len(waiting)} item{'s' if len(waiting) != 1 else ''} waiting in the delivery box renumbered "
                       f"from {R.DELIVERY_SHOWN} up (the server can read only up to {R.DELIVERY_SLOT_MAX}).")
@@ -1592,6 +1730,9 @@ class Editor:
         "delivery_remove": lambda e, a: e.delivery_remove(a["slot"]),
         "delivery_renumber": lambda e, a: e.delivery_renumber(),
         "delivery_collect_gil": lambda e, a: e.delivery_collect_gil(),
+        "delivery_collect": lambda e, a: e.delivery_collect(a["slot"], a.get("container", 0)),
+        "delivery_collect_all": lambda e, a: e.delivery_collect_all(a.get("container", 0), a.get("slots")),
+        "delivery_remove_all": lambda e, a: e.delivery_remove_all(a.get("slots")),
         "set_fame": lambda e, a: e.set_fame(a["area"], a.get("level"), a.get("points")),
         "key_item": lambda e, a: e.set_key_item(a["ki"], a["on"]),
         "title": lambda e, a: e.set_title(a["title"], bool(a.get("current"))),
