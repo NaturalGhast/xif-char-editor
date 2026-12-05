@@ -192,8 +192,20 @@ POINTS_MAX = 9_999_999
 NAME_RE = re.compile(r"^[A-Z][a-z]{2,14}$")
 
 
+def merit_name(key):
+    """A merit's name as the game shows it: Max HP, STR, ..."""
+    upper = {"hp", "mp", "str", "dex", "vit", "agi", "int", "mnd", "chr", "tp"}
+    return " ".join(w.upper() if w.lower() in upper else w for w in pretty(key).split())
+
+
 def craft_rank_name(rank):
     return CRAFT_RANKS[rank] if 0 <= rank < len(CRAFT_RANKS) else f"rank {rank}"
+
+
+def merit_category_name(c):
+    if c["job"]:
+        return f"{JOB_NAMES[c['job'] - 1]} {'I' if c['key'].endswith('_1') else 'II'}"
+    return {"hp_mp": "HP and MP", "others": "Others"}.get(c["key"], pretty(c["key"]))
 
 
 def pretty(name):

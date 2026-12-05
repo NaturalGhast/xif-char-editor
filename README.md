@@ -8,7 +8,7 @@ Level jobs, unlock features, learn spells and weapon skills, raise skills and cr
 
 It only edits characters in a database on your own PC. It can't be used on characters on a remote server.
 
-![The editor: jobs on the left, pending changes and what each one does on the right](docs/screenshot.png)
+![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
 ## Download
 

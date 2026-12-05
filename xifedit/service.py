@@ -125,8 +125,8 @@ class Service:
                                                 "title": R.pretty(m["title"]) if m["title"] else None}
                                                for m in mission_steps(rules, log)]}
                                  for log, name in rules.mission_logs.items()],
-                "merit_categories": [{"key": c["key"], "name": merit_category_name(c), "max": c["max"], "job": c["job"],
-                                      "merits": [{"id": m["id"], "name": merit_name(m["key"]), "max": m["max"]} for m in c["merits"]]}
+                "merit_categories": [{"key": c["key"], "name": R.merit_category_name(c), "max": c["max"], "job": c["job"],
+                                      "merits": [{"id": m["id"], "name": R.merit_name(m["key"]), "max": m["max"]} for m in c["merits"]]}
                                      for c in rules.merit_categories],
                 "max_merit_points": rules.max_merit_points,
                 "ki_categories": sorted({cat for cat, _e in rules.ki_categories.values()}),
@@ -298,17 +298,6 @@ class Service:
                 return {"restored": filename, "summary": summary}
             finally:
                 conn.close()
-
-
-def merit_name(key):
-    upper = {"hp", "mp", "str", "dex", "vit", "agi", "int", "mnd", "chr", "tp"}
-    return " ".join(w.upper() if w.lower() in upper else w for w in R.pretty(key).split())
-
-
-def merit_category_name(c):
-    if c["job"]:
-        return f"{R.JOB_NAMES[c['job'] - 1]} {'I' if c['key'].endswith('_1') else 'II'}"
-    return {"hp_mp": "HP and MP", "others": "Others"}.get(c["key"], R.pretty(c["key"]))
 
 
 __all__ = ["Service", "EditorError", "EditError"]

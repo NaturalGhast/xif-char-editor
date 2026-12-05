@@ -1022,14 +1022,14 @@ class Editor:
         cat, m = self._merit(mid)
         n = int(upgrades)
         c = self.c
-        name = R.pretty(m["key"])
+        name = R.merit_name(m["key"])
         if n == c.merits.get(m["id"], 0):
             return
         if not 0 <= n <= m["max"]:
             raise EditError(f"{name} goes from 0 to {m['max']} upgrades in this era.")
         used = sum(c.merits.get(x["id"], 0) for x in cat["merits"] if x["id"] != m["id"]) + n
         if used > cat["max"]:
-            raise EditError(f"The {R.pretty(cat['key'])} merits share {cat['max']} upgrades in this era: {name} {n} "
+            raise EditError(f"The {R.merit_category_name(cat)} merits share {cat['max']} upgrades in this era: {name} {n} "
                             f"would make {used}. Lower another one first.")
         if n > c.merits.get(m["id"], 0):
             self._need_level("merit_level", self.rules.max_level,
