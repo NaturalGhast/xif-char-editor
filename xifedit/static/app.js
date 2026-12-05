@@ -96,9 +96,13 @@ function describe(r) {
     case "mog_sack": return r.size ? `Mog Sack → ${r.size} slots` : "Mog Sack → not bought";
     case "outpost": return `${r.on ? "Open" : "Close"} outpost warp: ${r.region === "all" ? "all" : c.features.outposts.find((o) => o.id === r.region)?.name}`;
     case "runic_portal": return `${r.on ? "Attune" : "Unattune"} runic portal: ${r.portal === "all" ? "all" : c.features.runic_portals.find((o) => o.id === r.portal)?.name}`;
+    case "set_skill": return `${c.skills.find((x) => x.key === r.skill)?.name || r.skill} skill → ${r.level}`;
+    case "skills_to_cap": return `Every skill to its cap (${{ all: "every unlocked job", main: "main job" }[r.scope] || r.scope})`;
+    case "set_craft": return `${c.crafts.find((x) => x.id === r.craft)?.name || r.craft} → ${r.level} (${craftRank(r.level)})`;
   }
   return r.op;
 }
+const craftRank = (level) => S.catalog.craft_ranks[Math.max(0, Math.ceil(level / 10) - 1)] || "";
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 const spellName = (id) => S.catalog.spells.find((s) => s.id === id)?.name || id;
 const kiName = (id) => S.catalog.key_items.find((s) => s.id === id)?.name || id;
@@ -120,6 +124,9 @@ function keyOf(r) {
     case "title": return r.current ? "title:current" : "title:" + r.title;
     case "outpost": return "op:" + r.region;
     case "runic_portal": return "rp:" + r.portal;
+    case "set_skill": return "sk:" + r.skill;
+    case "set_craft": return "cr:" + r.craft;
+    case "skills_to_cap": return "stc:" + r.scope;
     default: return r.op;
   }
 }
@@ -559,6 +566,67 @@ const TABS = {
         const id = +cb.dataset.sp, has = S.state.spells.includes(id);
         if (cb.checked === has) unqueue((r) => (r.op === "learn_spell" || r.op === "forget_spell") && r.spell === id);
         else enqueue({ op: cb.checked ? "learn_spell" : "forget_spell", spell: id });
+      });
+    },
+  },
+
+  skills: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const pend = (op, f, v) => queued((r) => r.op === op && r[f] === v);
+      const scope = S.ui.capScope || "all";
+      const capQ = queued((r) => r.op === "skills_to_cap" && r.scope === scope);
+      const rows = s.skills.map((k) => {
+        const q = pend("set_skill", "skill", k.key);
+        const jobs = c.skills.find((x) => x.id === k.id)?.jobs || {};
+        return `<tr class="${k.cap ? "" : "locked"}"><td><b>${esc(k.name)}</b>${q ? ' <span class="tag pend">pending</span>' : ""}</td>
+          <td>${k.level}</td>
+          <td class="nowrap">${k.cap ? `${k.cap} <span class="muted small">${esc(k.cap_job)}</span>` : '<span class="muted small">no job has it</span>'}</td>
+          <td class="nowrap"><input type="number" min="0" value="${q ? q.level : k.level}" data-skill="${k.key}" style="width:70px">
+            <button data-skillmax="${k.key}" ${k.cap && k.cap !== k.level ? "" : "disabled"}>Cap</button></td>
+          <td class="muted small">${esc(Object.entries(jobs).map(([j, r]) => `${j} ${r}`).join(" · "))}</td></tr>`;
+      }).join("");
+      const craftRows = c.crafts.map((cr) => {
+        const now = s.crafts.find((x) => x.id === cr.id), q = pend("set_craft", "craft", cr.id);
+        return `<tr><td><b>${esc(cr.name)}</b>${q ? ' <span class="tag pend">pending</span>' : ""}</td>
+          <td>${now.level} <span class="muted small">${esc(now.rank_name)}</span></td>
+          <td class="nowrap"><input type="number" min="0" max="${c.craft_max}" value="${q ? q.level : now.level}" data-craft="${cr.id}" style="width:70px">
+            <span class="muted small">${q ? esc(craftRank(q.level)) : ""}</span></td></tr>`;
+      }).join("");
+      return `<h2>Skills</h2>
+        <div class="card"><h3>Raise every skill to its cap</h3><div class="row">
+          <select id="capScope"><option value="all">every unlocked job</option><option value="main">main job only</option>
+            <optgroup label="one job">${c.jobs.map((j) => `<option value="${j.abbr}" ${scope === j.abbr ? "selected" : ""}>${j.abbr} ${esc(j.name)} (level ${s.levels[j.abbr] || 0})</option>`).join("")}</optgroup></select>
+          <button id="capBtn">${capQ ? "Queued ✓" : "Queue"}</button></div>
+          <p class="muted small">A skill goes up to the highest cap among the character's jobs at their levels, as skill gained on one job stays.
+            The cap comes from the job's rank in the skill (A+ … G) and its level, from the world's own tables.
+            Skills are only raised, never lowered. Levels changed in the same batch count: the preview uses them.</p></div>
+        <div class="card"><h3>Combat and magic skills</h3>
+          <table><thead><tr><th>Skill</th><th>Now</th><th>Cap</th><th>Set to</th><th>Ranks</th></tr></thead><tbody>${rows}</tbody></table>
+          <p class="muted small">The cap shown is for the current levels. In a fight the server uses the cap of the job you are on,
+            so a skill above it counts from the moment that job reaches it. The automaton's skills follow its frame and are not edited here.</p></div>
+        <div class="card"><h3>Crafts</h3>
+          <table><thead><tr><th>Craft</th><th>Now</th><th>Set to</th></tr></thead><tbody>${craftRows}</tbody></table>
+          <p class="muted small">0 to ${c.craft_max}. The guild rank goes with the level (Amateur up to 10, Recruit 11–20 … Veteran 91–100), as the guild's tests
+            would have given it. Above ${c.craft_common_cap} the crafts (not fishing) share ${c.craft_specialization} levels in this world.</p></div>`;
+    },
+    bind(p) {
+      const s = S.state;
+      $("#capScope", p).onchange = (e) => { S.ui.capScope = e.target.value; render(); };
+      $("#capBtn", p).onclick = () => enqueue({ op: "skills_to_cap", scope: $("#capScope", p).value });
+      p.querySelectorAll("[data-skill]").forEach((inp) => inp.onchange = () => {
+        const key = inp.dataset.skill, v = parseInt(inp.value, 10), now = s.skills.find((k) => k.key === key).level;
+        if (isNaN(v) || v === now) unqueue((r) => r.op === "set_skill" && r.skill === key);
+        else enqueue({ op: "set_skill", skill: key, level: v });
+      });
+      p.querySelectorAll("[data-skillmax]").forEach((b) => b.onclick = () => {
+        const k = s.skills.find((x) => x.key === b.dataset.skillmax);
+        enqueue({ op: "set_skill", skill: k.key, level: k.cap });
+      });
+      p.querySelectorAll("[data-craft]").forEach((inp) => inp.onchange = () => {
+        const id = +inp.dataset.craft, v = parseInt(inp.value, 10), now = s.crafts.find((x) => x.id === id).level;
+        if (isNaN(v) || v === now) unqueue((r) => r.op === "set_craft" && r.craft === id);
+        else enqueue({ op: "set_craft", craft: id, level: v });
       });
     },
   },

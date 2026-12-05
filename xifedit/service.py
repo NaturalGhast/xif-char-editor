@@ -99,6 +99,15 @@ class Service:
                     "unlock_outpost_warps": rules.unlock_outpost_warps,
                     "runic_portals": [{"id": p, "name": n} for p, n in R.RUNIC_PORTALS],
                 },
+                "skills": [{"id": sid, "key": key, "name": name,
+                            "jobs": {R.JOBS[j - 1]: rank.replace("_plus", "+").replace("_minus", "-").upper()
+                                     for j, rank in sorted(rules.skill_ranks.get(key, {}).items()) if rules.job_in_era(j)}}
+                           for sid, key, name in rules.era_skills()],
+                "crafts": [{"id": sid, "name": n} for sid, n in R.CRAFTS],
+                "craft_ranks": list(R.CRAFT_RANKS[:R.CRAFT_MAX // 10]),
+                "craft_max": R.CRAFT_MAX,
+                "craft_common_cap": rules.craft_common_cap // 10,
+                "craft_specialization": rules.craft_specialization_points // 10,
             }
         finally:
             conn.close()
@@ -151,6 +160,9 @@ class Service:
                          for loc in R.CONTAINERS if c.bag_sizes.get(loc, 0) > 0],
                 "quests": quests,
                 "features": self._features(c, Editor(conn, self.rules, cat, c)),
+                "skills": self._skills(c, Editor(conn, self.rules, cat, c)),
+                "crafts": [{"id": sid, "level": c.skill(sid), "rank": c.skills.get(sid, (0, 0))[1],
+                            "rank_name": R.craft_rank_name(c.skills.get(sid, (0, 0))[1])} for sid, _n in R.CRAFTS],
                 "key_items": [k for k in self.rules.key_item_names if c.has_key_item(k)],
                 "titles": [t for t in self.rules.title_names if t and c.has_title(t)],
                 "backups": self.db.backups(c.name),
@@ -181,6 +193,16 @@ class Service:
             "runic_portals": [p for p, _n in R.RUNIC_PORTALS if c.unlocks["runic_portal"] >> p & 1],
             "mog_exits": exits,
         }
+
+    def _skills(self, c, editor):
+        """The Skills tab: each era skill's level and the most the character's jobs allow."""
+        out = []
+        for sid, key, name in self.rules.era_skills():
+            cap, job = editor.skill_cap(key)
+            main_cap = self.rules.skill_cap(key, c.mjob, c.levels.get(c.mjob, 0))
+            out.append({"id": sid, "key": key, "name": name, "level": c.skill(sid), "cap": cap,
+                        "cap_job": f"{R.JOBS[job - 1]} {c.levels[job]}" if job else None, "main_cap": main_cap})
+        return out
 
     def _edit(self, conn, charid, requests, options=None):
         char = Character.load(conn, charid)

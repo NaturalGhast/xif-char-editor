@@ -49,6 +49,7 @@ label { display: inline-flex; align-items: center; gap: 6px; }
 .card h3 { margin-top: 0; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+td.nowrap { white-space: nowrap; }
 th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
 tr.locked td { color: var(--muted); }
 .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #2b3346; color: var(--muted); margin-left: 4px; }

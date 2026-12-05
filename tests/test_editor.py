@@ -272,6 +272,48 @@ class EditorTests(unittest.TestCase):
     def _qid(self, log, name):
         return next(q["id"] for q in self.svc.catalog()["quests"][log] if q["name"] == name)
 
+    def test_skill_caps_follow_jobs_and_era(self):
+        r = self.svc.rules
+        self.assertEqual(r.skill_cap("sword", 7, 75), 276)                 # PLD A+
+        self.assertEqual(r.skill_cap("dagger", 6, 75), 269)                # THF A in the era (A+ only from 2014)
+        self.assertEqual(r.skill_cap("katana", 1, 75), 0)                  # WAR has no katana
+        self.assertNotIn("geomancy", [k for _i, k, _n in r.era_skills()])  # no GEO in the era
+        p = self.plan({"op": "set_skill", "skill": "sword", "level": 276})
+        self.assertTrue(p["errors"])                                       # no job high enough yet
+        p = self.plan({"op": "set_skill", "skill": "sword", "level": 276}, {"op": "set_level", "job": "WAR", "level": 30},
+                      {"op": "set_level", "job": "PLD", "level": 75})
+        self.assertEqual(p["errors"], [])
+        self.assertEqual(p["order"], [1, 2, 0])                            # the skill waits for the levels
+        p = self.plan({"op": "set_skill", "skill": "sword", "level": 277}, {"op": "set_level", "job": "WAR", "level": 30},
+                      {"op": "set_level", "job": "PLD", "level": 75})
+        self.assertIn("up to 276", p["errors"][0]["text"])
+        self.assertNotIn("req", p["errors"][0])                            # a hard limit: no bypass
+
+    def test_skills_to_cap_and_crafts_apply(self):
+        reqs = [{"op": "skills_to_cap", "scope": "all"}, {"op": "set_level", "job": "WAR", "level": 50},
+                {"op": "set_craft", "craft": 50, "level": 45}, {"op": "set_craft", "craft": "Fishing", "level": 10}]
+        p = self.plan(*reqs)
+        self.assertEqual(p["errors"], [])
+        self.assertEqual(p["order"][-1], 0)                                # to-cap goes after the level change
+        r = self.svc.apply(self.char, reqs)
+        self.assertTrue(r["written"])
+        s = self.svc.state(self.char)
+        skills = {k["key"]: k for k in s["skills"]}
+        self.assertEqual(skills["great_axe"]["level"], self.svc.rules.skill_cap("great_axe", 1, 50))   # WAR A+
+        self.assertTrue(all(k["level"] == k["cap"] for k in s["skills"]))
+        crafts = {c["id"]: c for c in s["crafts"]}
+        self.assertEqual((crafts[50]["level"], crafts[50]["rank_name"]), (45, "Apprentice"))
+        self.assertEqual((crafts[48]["level"], crafts[48]["rank_name"]), (10, "Amateur"))
+        conn = self.svc.db.connect()
+        cur = conn.cursor()
+        cur.execute("SELECT value, `rank` FROM char_skills WHERE charid = ? AND skillid = 50", (self.char,))
+        self.assertEqual(cur.fetchone(), (450, 4))                         # tenths, Apprentice
+        conn.close()
+        # nothing left to raise; lowering is allowed; crafts stop at Veteran
+        self.assertIn("No skill to raise", self.plan({"op": "skills_to_cap"})["log"][0]["text"])
+        self.assertEqual(self.plan({"op": "set_skill", "skill": "great_axe", "level": 3})["errors"], [])
+        self.assertTrue(self.plan({"op": "set_craft", "craft": 50, "level": 101})["errors"])
+
     def test_refused_edit_writes_nothing(self):
         with self.assertRaises(EditorError):
             self.svc.apply(self.char, [{"op": "set_gil", "amount": 5}, {"op": "set_level", "job": "PLD", "level": 75}])

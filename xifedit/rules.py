@@ -132,7 +132,37 @@ SPELL_GROUP_TRUST = 8
 QUEST_SPELLS = frozenset(("ifrit", "titan", "leviathan", "garuda", "shiva", "ramuh", "fenrir", "diabolos", "alexander",
                           "odin", "atomos", "cait_sith", "siren"))
 
+# ----- skills (char_skills: value is the skill x 10, rank as below) -----
+# Combat and magic skills: data/enums/skill_type.yaml id -> (skills.yaml key, name). The automaton's skills (22-24)
+# follow the automaton's frame and Puppetmaster's level, so they are left out; so are chocobo riding and digging.
+SKILLS = ((1, "hand_to_hand", "Hand-to-Hand"), (2, "dagger", "Dagger"), (3, "sword", "Sword"),
+          (4, "great_sword", "Great Sword"), (5, "axe", "Axe"), (6, "great_axe", "Great Axe"), (7, "scythe", "Scythe"),
+          (8, "polearm", "Polearm"), (9, "katana", "Katana"), (10, "great_katana", "Great Katana"), (11, "club", "Club"),
+          (12, "staff", "Staff"), (25, "archery", "Archery"), (26, "marksmanship", "Marksmanship"),
+          (27, "throwing", "Throwing"), (28, "guard", "Guard"), (29, "evasion", "Evasion"), (30, "shield", "Shield"),
+          (31, "parry", "Parry"), (32, "divine_magic", "Divine Magic"), (33, "healing_magic", "Healing Magic"),
+          (34, "enhancing_magic", "Enhancing Magic"), (35, "enfeebling_magic", "Enfeebling Magic"),
+          (36, "elemental_magic", "Elemental Magic"), (37, "dark_magic", "Dark Magic"),
+          (38, "summoning_magic", "Summoning Magic"), (39, "ninjutsu", "Ninjutsu"), (40, "singing", "Singing"),
+          (41, "string_instrument", "String Instrument"), (42, "wind_instrument", "Wind Instrument"),
+          (43, "blue_magic", "Blue Magic"), (44, "geomancy", "Geomancy"), (45, "handbell", "Handbell"))
+# data/enums/skill_rank.yaml: what char_skills.rank holds for a combat skill (the main job's rank in it)
+SKILL_RANKS = ("none", "a_plus", "a", "b_plus", "b", "b_minus", "c_plus", "c", "c_minus", "d", "e", "f", "g")
+# Crafts (skill id, name). Synergy (57) came after the level 75 era. A craft's guild rank caps it at (rank + 1) x 10
+# (globals/hobbies/crafting/utils.lua); the ranks run Amateur (0) .. Veteran (9), skill 100. The Expert rank (110)
+# is a later addition tied to a mini-quest, so the editor stops at Veteran.
+CRAFTS = ((48, "Fishing"), (49, "Woodworking"), (50, "Smithing"), (51, "Goldsmithing"), (52, "Clothcraft"),
+          (53, "Leathercraft"), (54, "Bonecraft"), (55, "Alchemy"), (56, "Cooking"))
+CRAFT_RANKS = ("Amateur", "Recruit", "Initiate", "Novice", "Apprentice", "Journeyman", "Craftsman", "Artisan",
+               "Adept", "Veteran", "Expert", "Authority", "Luminary", "Master")
+CRAFT_MAX = 100
+SPECIALIZED_CRAFTS = range(49, 57)        # the crafts that share specialization points (not fishing)
+
 NAME_RE = re.compile(r"^[A-Z][a-z]{2,14}$")
+
+
+def craft_rank_name(rank):
+    return CRAFT_RANKS[rank] if 0 <= rank < len(CRAFT_RANKS) else f"rank {rank}"
 
 
 def pretty(name):
@@ -195,6 +225,10 @@ class Rules:
         self.title_names = {v: k for k, v in self.titles.items()}
         self.quests, self.quest_ids = self._quests(os.path.join(server_dir, "scripts", "globals", "quests.lua"))
         self.fame_points = self._fame(os.path.join(server_dir, "scripts", "data", "fame.lua"))
+        self.skill_ranks, self.skill_caps = self._skills(server_dir)
+        # map.lua: craft levels (x 10) above the common cap draw on points shared by all crafts
+        self.craft_common_cap = setting(mapset, "CRAFT_COMMON_CAP", 700)
+        self.craft_specialization_points = setting(mapset, "CRAFT_SPECIALIZATION_POINTS", 400)
 
     # -- readers --
     @staticmethod
@@ -221,6 +255,42 @@ class Rules:
         for log in by_log:
             by_log[log].sort()
         return by_log, ids
+
+    @staticmethod
+    def _skills(server_dir):
+        """Skill ranks per job ({skill key: {job id: rank}}) and caps ({level: {rank: cap}}) from data/skills.yaml,
+        with the patches of the modules modules/init.txt loads (the era module's skills.yaml puts back the ranks
+        from before the 2014-2015 updates), as the server merges them."""
+        ranks, caps = {}, {}
+        files = [os.path.join(server_dir, "data", "skills.yaml")]
+        modules = os.path.join(server_dir, "modules")
+        for line in _read(os.path.join(modules, "init.txt")).splitlines():
+            entry = line.split("#", 1)[0].strip().strip("/")
+            if not entry:
+                continue
+            for folder in (entry, entry + "/data") if "/data" not in entry else (entry,):
+                path = os.path.join(modules, *folder.split("/"), "skills.yaml")
+                if os.path.isfile(path) and path not in files:
+                    files.append(path)
+        for path in files:
+            section = None
+            for line in _read(path).splitlines():
+                head = re.match(r"^  (ranks|caps):\s*$", line)
+                if head:
+                    section = head.group(1)
+                    continue
+                m = re.match(r"^    (\w+):\s*\{(.*)\}", line)
+                if not m or section is None:
+                    continue
+                pairs = dict(re.findall(r"(\w+):\s*(\w+)", m.group(2)))
+                if section == "ranks":
+                    row = ranks.setdefault(m.group(1), {})
+                    for job, rank in pairs.items():
+                        if job.upper() in JOBS and rank in SKILL_RANKS:
+                            row[JOBS.index(job.upper()) + 1] = rank
+                elif m.group(1).isdigit():
+                    caps.setdefault(int(m.group(1)), {}).update({r: int(v) for r, v in pairs.items() if v.isdigit()})
+        return ranks, caps
 
     @staticmethod
     def _fame(path):
@@ -268,6 +338,20 @@ class Rules:
             if points >= threshold:
                 level = i
         return level
+
+    def era_skills(self):
+        """(id, key, name) of the combat and magic skills some job of the era has."""
+        return [s for s in SKILLS if any(self.job_in_era(j) for j in self.skill_ranks.get(s[1], {}))]
+
+    def skill_rank(self, key, job):
+        return self.skill_ranks.get(key, {}).get(job)
+
+    def skill_cap(self, key, job, level):
+        """The most a job at a level can have in a skill (0 if the job doesn't have it)."""
+        rank = self.skill_rank(key, job)
+        if not rank or level < 1 or not self.job_in_era(job):
+            return 0
+        return self.skill_caps.get(min(level, max(self.skill_caps) if self.skill_caps else level), {}).get(rank, 0)
 
     def sub_level(self, main_level, sub_job_level):
         """The level the support job works at (map.lua SUBJOB_RATIO)."""

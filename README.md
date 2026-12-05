@@ -2,7 +2,7 @@
 
 By **NaturalGhast**
 
-A character editor for **XI Forever Offline**, the single-player world you run on your own PC. Change job levels, unlock jobs and features, learn spells, hand out items and gil, set fame and quests, rename your character and change their looks. Each change follows the game's own rules, so the character still loads and plays normally.
+A character editor for **XI Forever Offline**, the single-player world you run on your own PC. Change job levels, unlock jobs and features, learn spells, raise skills and crafts, hand out items and gil, set fame and quests, rename your character and change their looks. Each change follows the game's own rules, so the character still loads and plays normally.
 
 It edits **your own offline world only**. It never connects to the retail game or to Square Enix's servers.
 
@@ -36,12 +36,13 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 | Jobs | Level of every job, unlocking and locking jobs, main and support job. |
 | Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals. |
 | Spells | Single spells, or every spell the levels allow, for all jobs or for one job. |
+| Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Craft levels and guild ranks. |
 | Items & Gil | Give items to any bag, remove items, set gil. |
 | Fame | San d'Oria, Bastok, Windurst and Norg fame levels. |
 | Quests | Any quest of the world's era: not started, in progress or complete. |
 | Key Items, Titles | Give or take key items. Earn titles and choose the one shown. |
 
-**Never edited:** stats (HP, MP, STR…), skills, merits and missions. The server works stats out from race, jobs, levels and gear.
+**Never edited:** stats (HP, MP, STR…), merits and missions. The server works stats out from race, jobs, levels and gear.
 
 ## How it keeps characters valid
 
@@ -64,6 +65,7 @@ And raising a job past the level cap does the Limit Break quests on the way.
 
 **Hard limits are never bypassed:**
 - the world's era (only its expansions, jobs and quests) and its level cap;
+- skill caps: a skill goes no higher than the best cap among the character's jobs at their levels; crafts stop at 100 (Veteran);
 - bag room, and bags never shrink below an item they hold;
 - currencies, linkshells, and gear above the level cap can't be given;
 - name rules: 3–15 letters, unique in the world;
@@ -91,6 +93,8 @@ A hardcore character can be edited, with a warning.
 | Fame | Set by fame level 1–9, using the server's own table (`scripts\data\fame.lua`). Jeuno and Selbina/Rabao follow from the three nations, as the server works them out. |
 | Quests | Quests that unlock something stay in step with it: job unlocks, Limit Breaks, support jobs, Mog House exits. A quest's progress is cleared when its flag changes. Other quest rewards (items, gil, fame) are not given. |
 | Key items, titles | Key items are given as already seen. |
+| Skills | Each job's rank in a skill (A+ … G) and the cap per rank and level come from the world's `server\data\skills.yaml`, with the era module's changes (`server\modules\era\data\skills.yaml`: the ranks from before the 2014–2015 updates). A skill goes up to the highest cap among the character's jobs at their current levels, as skill gained on one job stays. "Every skill to its cap" runs after the level changes in the same batch and only raises. The automaton's skills are left out. |
+| Crafts | Fishing and the eight crafts, 0–100. The guild rank goes with the level (Amateur up to 10 … Veteran 91–100), as the guild tests would have given it. Crafts above `CRAFT_COMMON_CAP` share `CRAFT_SPECIALIZATION_POINTS` (`server\settings\map.lua`). Expert (110) needs a later mini-quest and is left out. |
 | Name, race, looks | Race decides gender. Faces 1A–8B, size S/M/L. A backup only restores under the name it was made with: to undo a rename with a backup, rename back first. |
 | Gobbiebag | Parts I–X: the quests are flagged and the inventory and satchel grow 5 slots per part, never below the world's `START_INVENTORY`. |
 | Mog Locker | Never opened, lease run out, or leased for a number of days or for good, Al Zahbi only or all areas. Opening it gives 30 slots. (ToAU) |

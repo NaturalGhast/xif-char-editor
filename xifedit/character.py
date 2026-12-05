@@ -173,6 +173,9 @@ class Character:
         row = cur.fetchone()
         c.unlocks = {col: int(row[i] or 0) if row else 0 for i, col in enumerate(UNLOCK_COLS)}
         c.has_unlocks = row is not None
+
+        cur.execute("SELECT skillid, value, `rank` FROM char_skills WHERE charid = ?", (c.charid,))
+        c.skills = {int(s): (int(v or 0), int(r or 0)) for s, v, r in cur.fetchall()}   # id -> (skill x 10, rank)
         c.clear_var_prefixes = set()
         conn.rollback()
         return c
@@ -211,6 +214,10 @@ class Character:
         if t // 8 >= len(self.titles):
             self.titles.extend(b"\0" * (t // 8 + 1 - len(self.titles)))
         self.titles[t // 8] = (self.titles[t // 8] | (1 << t % 8)) if on else (self.titles[t // 8] & ~(1 << t % 8))
+
+    def skill(self, sid):
+        """The skill level (whole points; the database keeps tenths)."""
+        return self.skills.get(sid, (0, 0))[0] // 10
 
     def job_unlocked(self, job):
         return bool(self.unlocked >> job & 1)
@@ -630,6 +637,106 @@ class Editor:
             self.change(f"No new spells: {what} already {'knows' if one else 'know'} everything "
                         f"{'its level allows' if one else 'their levels allow'}.")
 
+    # ------------------------------------------------------------- skills
+    def _skill(self, skill):
+        """(id, key, name) of an era combat or magic skill, by id or key."""
+        for s in self.rules.era_skills():
+            if str(skill) in (str(s[0]), s[1]):
+                return s
+        raise EditError(f"Unknown skill {skill} (or no job of this world's era has it).")
+
+    def _jobs_held(self):
+        c = self.c
+        return [j for j in self.rules.era_jobs() if (c.job_unlocked(j) or j in R.BASE_JOBS) and c.levels.get(j, 0) > 0]
+
+    def skill_cap(self, key, jobs=None):
+        """(cap, job) the character's jobs allow in a skill: the highest of each job's cap at its level, since skill
+        gained on one job stays. (0, None) if none of them has the skill."""
+        best = (0, None)
+        for j in jobs if jobs is not None else self._jobs_held():
+            cap = self.rules.skill_cap(key, j, self.c.levels.get(j, 0))
+            if cap > best[0]:
+                best = (cap, j)
+        return best
+
+    def _put_skill(self, sid, key, level):
+        """Sets a combat or magic skill. Its rank column is the main job's rank in it, as the server saves it."""
+        old_value, _old_rank = self.c.skills.get(sid, (0, 0))
+        rank = R.SKILL_RANKS.index(self.rules.skill_rank(key, self.c.mjob) or "none")
+        self.c.skills[sid] = (level * 10, rank)
+        return old_value // 10
+
+    def set_skill(self, skill, level):
+        sid, key, name = self._skill(skill)
+        level = int(level)
+        if level < 0:
+            raise EditError("A skill goes from 0 up.")
+        if level == self.c.skill(sid):
+            return
+        cap, job = self.skill_cap(key)
+        if level < self.c.skill(sid):
+            pass                                    # lowering is always allowed
+        elif job is None:
+            have = [R.JOBS[j - 1] for j in sorted(self.rules.skill_ranks.get(key, {})) if self.rules.job_in_era(j)]
+            raise EditError(f"No job of {self.c.name} has {name} skill ({', '.join(have)} "
+                            f"{'has' if len(have) == 1 else 'have'} it): unlock one first, in this batch is fine.")
+        elif level > cap:
+            raise EditError(f"{name} goes up to {cap} for {self.c.name} ({R.JOBS[job - 1]} {self.c.levels[job]} is its "
+                            f"best job for it). Raise a job's level in this batch for more.")
+        old = self._put_skill(sid, key, level)
+        self.change(f"{name} skill {old} -> {level}.")
+
+    def skills_to_cap(self, scope="all"):
+        """Raises every skill to what the jobs in scope allow at their current levels (never lowers one)."""
+        c = self.c
+        if scope == "main":
+            jobs, what = [c.mjob], f"the main job ({R.JOBS[c.mjob - 1]} {c.levels.get(c.mjob, 0)})"
+        elif scope in (None, "", "all"):
+            jobs, what = self._jobs_held(), "every unlocked job"
+        else:
+            job = self._job(scope)
+            if not (c.job_unlocked(job) or job in R.BASE_JOBS):
+                raise EditError(f"{R.JOBS[job - 1]} is locked: unlock it (or set its level) first, in the same batch is fine.")
+            jobs, what = [job], f"{R.JOBS[job - 1]} {c.levels.get(job, 0)}"
+        raised = []
+        for sid, key, name in self.rules.era_skills():
+            cap, _job = self.skill_cap(key, jobs)
+            if cap > c.skill(sid):
+                self._put_skill(sid, key, cap)
+                raised.append(f"{name} {cap}")
+        if raised:
+            self.change(f"Raised {len(raised)} skill{'s' if len(raised) > 1 else ''} to the cap of {what}: {', '.join(raised)}.")
+        else:
+            self.change(f"No skill to raise: every skill is already at the cap of {what}.")
+
+    @staticmethod
+    def craft_rank_for(level):
+        """The guild rank a craft level sits in: Amateur up to 10, Recruit 11-20 ... Veteran 91-100."""
+        return max(0, -(-level // 10) - 1)
+
+    def set_craft(self, craft, level):
+        names = dict(R.CRAFTS)
+        sid = int(craft) if str(craft).isdigit() else next((i for i, n in R.CRAFTS if n.lower() == str(craft).lower()), None)
+        if sid not in names:
+            raise EditError(f"Unknown craft {craft}.")
+        level = int(level)
+        if not 0 <= level <= R.CRAFT_MAX:
+            raise EditError(f"A craft goes from 0 to {R.CRAFT_MAX} (Veteran) in this era.")
+        c = self.c
+        rank = self.craft_rank_for(level)
+        old_value, old_rank = c.skills.get(sid, (0, 0))
+        if (old_value // 10, old_rank) == (level, rank):
+            return
+        if sid in R.SPECIALIZED_CRAFTS:
+            common = self.rules.craft_common_cap
+            used = sum(max(0, (level * 10 if s == sid else c.skills.get(s, (0, 0))[0]) - common) for s in R.SPECIALIZED_CRAFTS)
+            if used > self.rules.craft_specialization_points:
+                raise EditError(f"Crafts above level {common // 10} share {self.rules.craft_specialization_points // 10} "
+                                f"levels in this world (map.lua CRAFT_SPECIALIZATION_POINTS): {names[sid]} {level} would "
+                                f"need {used // 10}. Lower another craft first.")
+        c.skills[sid] = (level * 10, rank)
+        self.change(f"{names[sid]} {old_value // 10} ({R.craft_rank_name(old_rank)}) -> {level} ({R.craft_rank_name(rank)}).")
+
     # ------------------------------------------------------------- items and gil
     def set_gil(self, amount):
         amount = int(amount)
@@ -997,6 +1104,9 @@ class Editor:
         "learn_spell": lambda e, a: e.learn_spell(a["spell"]),
         "forget_spell": lambda e, a: e.forget_spell(a["spell"]),
         "learn_all": lambda e, a: e.learn_all(a.get("scope", "all"), bool(a.get("avatars"))),
+        "set_skill": lambda e, a: e.set_skill(a["skill"], a["level"]),
+        "skills_to_cap": lambda e, a: e.skills_to_cap(a.get("scope", "all")),
+        "set_craft": lambda e, a: e.set_craft(a["craft"], a["level"]),
         "set_gil": lambda e, a: e.set_gil(a["amount"]),
         "add_item": lambda e, a: e.add_item(a["item"], a.get("qty", 1), a.get("container", 0)),
         "remove_item": lambda e, a: e.remove_item(a["container"], a["slot"]),
@@ -1042,16 +1152,18 @@ class Editor:
 
         self.order: the order the requests were applied in, the refused ones where they were queued;
         self.moved: {index: {"after": [indexes it waited for], "why": the refusal it waited on}}."""
-        waiting = list(range(len(requests)))
+        # "every skill to its cap" goes after the rest, so it uses the levels the batch sets
+        last = [i for i, r in enumerate(requests) if isinstance(r, dict) and r.get("op") == "skills_to_cap"]
+        waiting = [i for i in range(len(requests)) if i not in last] + last
         self.order, self.moved, errors = [], {}, {}
-        first_refusal = {}
+        first_refusal = {i: "Skills go to the caps of the levels this batch sets." for i in last}
         while waiting:
             still, progress = [], False
             for i in waiting:
                 err = self._try(i, requests[i])
                 if err is None:
                     progress = True
-                    after = [j for j in self.order if j > i]
+                    after = [j for j in self.order if j > i and (i not in last or requests[j].get("op") in LEVEL_OPS)]
                     if after:
                         self.moved[i] = {"after": after, "why": first_refusal[i]}
                     self.order.append(i)
@@ -1071,6 +1183,10 @@ class Editor:
         if self.c.hardcore and self.log:
             self.warn("This is a hardcore character: editing it bends that mode's rules.")
         return [errors[i] for i in sorted(errors)]
+
+
+# the requests that change a job's level (what "every skill to its cap" waits for)
+LEVEL_OPS = frozenset(("set_level", "unlock_job", "lock_job", "set_genkai", "set_main", "set_sub"))
 
 
 def face_label(face):
@@ -1172,6 +1288,10 @@ def write(conn, before, after):
             cur.execute("INSERT INTO char_unlocks (charid) VALUES (?)", (cid,))
         cur.execute(f"UPDATE char_unlocks SET {', '.join(f'{k} = ?' for k in a.unlocks)} WHERE charid = ?",
                     [a.unlocks[k] for k in a.unlocks] + [cid])
+    for sid, (value, rank) in sorted(a.skills.items()):
+        if b.skills.get(sid) != (value, rank):
+            cur.execute("INSERT INTO char_skills (charid, skillid, value, `rank`) VALUES (?, ?, ?, ?) "
+                        "ON DUPLICATE KEY UPDATE value = VALUES(value), `rank` = VALUES(`rank`)", (cid, sid, value, rank))
     for prefix in sorted(a.clear_var_prefixes):
         cur.execute("DELETE FROM char_vars WHERE charid = ? AND varname LIKE ?",
                     (cid, prefix.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%") + "%"))
