@@ -168,6 +168,25 @@ def _log_to_file():
     sys.stdout = sys.stderr = log
 
 
+def _unblock_own_files():
+    """Unzipped with Windows' own Extract All, every file of the app keeps the zip's "downloaded from the internet"
+    mark (the Zone.Identifier stream), and .NET then refuses the DLL the window needs ("Failed to resolve
+    Python.Runtime.Loader.Initialize"). Clears that mark from the app's own folder, as Properties > Unblock would."""
+    if not getattr(sys, "frozen", False):
+        return 0
+    cleared = 0
+    for root, _, files in os.walk(os.path.dirname(os.path.abspath(sys.executable))):
+        for name in files:
+            try:
+                os.remove(os.path.join(root, name) + ":Zone.Identifier")
+                cleared += 1
+            except OSError:
+                pass                                       # no mark (or not NTFS): nothing to clear
+    if cleared:
+        print(f"Cleared the downloaded-file mark from {cleared} of the editor's files.")
+    return cleared
+
+
 def _message(text):
     try:
         import ctypes
@@ -183,6 +202,7 @@ def main(argv=None):
     ap.add_argument("--db-port", type=int, default=None, help="database port (default: the world's, from config.json)")
     ap.add_argument("--backup-dir", default=None, help="where backups go (default: <kit>\\backups)")
     args = ap.parse_args(argv)
+    _unblock_own_files()
     try:
         App(args.kit, args.db_port, args.backup_dir).run()
     except Exception as e:
@@ -190,6 +210,9 @@ def main(argv=None):
         text = f"The editor could not open its window:\n\n{type(e).__name__}: {e}"
         if "webview2" in str(e).lower() or "edgechromium" in str(e).lower() or "clr" in str(e).lower():
             text += f"\n\nIt needs Microsoft Edge WebView2 (part of Windows 10/11): {WEBVIEW2_URL}"
+        if "python.runtime" in str(e).lower():
+            text += ("\n\nWindows may be blocking the downloaded files: right-click the zip, choose Properties, tick "
+                     "Unblock, then unzip it again.")
         _message(text)
         return 1
     return 0
