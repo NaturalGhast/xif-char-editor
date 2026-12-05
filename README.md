@@ -174,6 +174,13 @@ powershell -File tests\start_test_db.ps1          # -Fresh re-copies the databas
 
 Before each test, they restore the copy's first character to `_testdb\baseline-<Name>.zip` (when there is one).
 
+The in-game editor's tests need no database: they run its Lua files in LuaJIT through the `lupa` package.
+
+```powershell
+.venv\Scripts\python.exe -m pip install lupa
+.venv\Scripts\python.exe -m unittest tests.test_ingame -v
+```
+
 **Files**
 - `xifedit\rules.py`: game rules read from the world's `server\settings` and `server\scripts` (quest, key item and title enums, fame table, era switches).
 - `xifedit\character.py`: loads a character, applies changes with their prerequisites, writes only what changed.
