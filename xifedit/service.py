@@ -186,6 +186,9 @@ class Service:
                               "waiting": d["box"] == R.DELIVERY_IN and incoming.index(d["slot"]) >= R.DELIVERY_SHOWN,
                               "player": bool(d["senderid"]), "sent": bool(d["sent"]), "received": bool(d["received"])}
                              for d in c.delivery],
+                "delivery_unreadable": sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN and d["slot"] > R.DELIVERY_SLOT_MAX),
+                "delivery_gil": [sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN and d["item"] == R.GIL_ITEM),
+                                 sum(d["qty"] for d in c.delivery if d["box"] == R.DELIVERY_IN and d["item"] == R.GIL_ITEM)],
                 "quests": quests,
                 "features": self._features(c, Editor(conn, self.rules, cat, c)),
                 "skills": self._skills(c, Editor(conn, self.rules, cat, c)),

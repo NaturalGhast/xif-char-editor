@@ -449,6 +449,42 @@ class EditorTests(unittest.TestCase):
         finally:
             self._clear_delivery()
 
+    def test_delivery_numbers_past_255_are_repaired(self):
+        """A full box makes the server's trigger number each new delivery higher and higher; past 255 the server can't
+        read them (in the game: "You can only hold one item of that type"). The editor numbers them from 8 again."""
+        self._clear_delivery()
+        try:
+            conn = self.svc.db.connect()
+            cur = conn.cursor()
+            for item, qty, slot in ((4524, 1, 0), (65535, 2000, 300), (65535, 1500, 439), (4494, 1, 450)):
+                cur.execute("INSERT INTO delivery_box (charid, charname, box, slot, itemid, itemsubid, quantity, senderid, sender) "
+                            "VALUES (?, ?, 1, 0, ?, 0, ?, 0, 'AH-Jeuno')", (self.char, self.name, item, qty))
+                cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = 1 AND slot = "
+                            "(SELECT s FROM (SELECT MAX(slot) AS s FROM delivery_box WHERE charid = ? AND box = 1) AS m)",
+                            (slot, self.char, self.char))
+            conn.commit()
+            conn.close()
+            s = self.svc.state(self.char)
+            self.assertEqual(sorted(d["slot"] for d in s["delivery"]), [0, 300, 439, 450])
+            self.assertEqual(s["delivery_unreadable"], 3)
+            self.assertEqual(s["delivery_gil"], [2, 3500])
+            # repairing renumbers what waits from 8, in order; the one shown stays where it is
+            self.svc.apply(self.char, [{"op": "delivery_renumber"}])
+            s = self.svc.state(self.char)
+            self.assertEqual([(d["slot"], d["item"]) for d in s["delivery"]], [(0, 4524), (8, 65535), (9, 65535), (10, 4494)])
+            self.assertEqual(s["delivery_unreadable"], 0)
+            # collecting the gil empties those rows into the character's gil, and the rest close up
+            gil = s["gil"]
+            self.svc.apply(self.char, [{"op": "delivery_collect_gil"}])
+            s = self.svc.state(self.char)
+            self.assertEqual(s["gil"], gil + 3500)
+            self.assertEqual([(d["slot"], d["item"]) for d in s["delivery"]], [(0, 4524), (8, 4494)])
+            # taking one out (by the slot the page saw) also closes the numbers up
+            self.svc.apply(self.char, [{"op": "delivery_remove", "slot": 0}])
+            self.assertEqual([d["slot"] for d in self.svc.state(self.char)["delivery"]], [8])
+        finally:
+            self._clear_delivery()
+
     def test_refused_edit_writes_nothing(self):
         with self.assertRaises(EditorError):
             self.svc.apply(self.char, [{"op": "set_gil", "amount": 5}, {"op": "set_level", "job": "PLD", "level": 75}])

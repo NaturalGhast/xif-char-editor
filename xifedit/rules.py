@@ -117,6 +117,8 @@ GIL_MAX = 999_999_999
 DELIVERY_IN, DELIVERY_OUT, DELIVERY_SHOWN = 1, 2, 8
 DELIVERY_SENDER = "Moogle"
 DELIVERY_MAX_STACKS = 100
+# the server reads a delivery box slot as one byte: a row numbered past this can't be moved up or taken out
+DELIVERY_SLOT_MAX = 255
 # container id -> (label, char_storage column). Only bags of the era; the Mog House "storage" (2) holds furniture only
 CONTAINERS = {0: ("Inventory", "inventory"), 1: ("Mog Safe", "safe"), 4: ("Mog Locker", "locker"),
               5: ("Mog Satchel", "satchel"), 6: ("Mog Sack", "sack"), 7: ("Mog Case", "case")}

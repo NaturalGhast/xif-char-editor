@@ -87,6 +87,8 @@ function describe(r) {
     case "delivery_send": return r.item === "gil" ? `Send ${num(r.qty)} gil → delivery box (from ${r.sender || "Moogle"})`
       : `Send ${r.qty} × ${r.label || r.item} → delivery box (from ${r.sender || "Moogle"})`;
     case "delivery_remove": return `Take ${r.label || "item"} out of the delivery box`;
+    case "delivery_renumber": return "Repair the delivery box numbering";
+    case "delivery_collect_gil": return "Collect the gil waiting in the delivery box";
     case "set_fame": return `${c.fame_areas.find((x) => x.key === r.area)?.name} fame → level ${r.level}`;
     case "key_item": return `${r.on ? "Give" : "Take"} key item “${kiName(r.ki)}”`;
     case "title": return r.current ? `Show title “${titleName(r.title)}”` : `Earn title “${titleName(r.title)}”`;
@@ -137,6 +139,8 @@ function keyOf(r) {
     case "add_item": return null;
     case "delivery_send": return null;
     case "delivery_remove": return `drm:${r.slot}`;
+    case "delivery_renumber": return "drn";
+    case "delivery_collect_gil": return "dcg";
     case "learn_all": return "la:" + r.scope;
     case "title": return r.current ? "title:current" : "title:" + r.title;
     case "outpost": return "op:" + r.region;
@@ -390,6 +394,11 @@ function deliveryCard() {
   }).join("");
   const sent = out.map((d) => `<div class="item"><span class="grow">${what(d)}</span><span class="muted small">${d.received ? "taken by the other side" : d.sent ? "sent" : "not sent yet"}</span></div>`).join("");
   return `<div class="card"><h3>Delivery box <span class="muted small">${inc.length} to take out</span></h3>
+    ${s.delivery_unreadable ? `<div class="error">${s.delivery_unreadable} item${s.delivery_unreadable > 1 ? "s are" : " is"} numbered past 255 in the box, where the
+      server can't read ${s.delivery_unreadable > 1 ? "them" : "it"}: in the game, taking things out fails with "You can only hold one item of that type."
+      <button id="dFix" ${queued((r) => r.op === "delivery_renumber") ? "disabled" : ""}>Repair numbering</button></div>` : ""}
+    ${s.delivery_gil[0] ? `<div class="row"><button id="dCollect" ${queued((r) => r.op === "delivery_collect_gil") ? "disabled" : ""}>Collect ${num(s.delivery_gil[1])} gil</button>
+      <span class="muted small">from ${s.delivery_gil[0]} deliver${s.delivery_gil[0] > 1 ? "ies" : "y"} (auction sales, mostly), straight into ${esc(s.name)}'s gil</span></div>` : ""}
     ${rows ? `<div class="list">${rows}</div>` : '<p class="muted small">Nothing in the incoming box.</p>'}
     <div class="row"><label>Send gil <input id="dGil" type="number" min="1" max="999999999" style="width:150px"></label>
       <button id="dGilSend">Send</button><span class="muted small">from ${esc(S.ui.sender || "Moogle")}</span></div>
@@ -846,6 +855,10 @@ const TABS = {
       const snd = $("#itemSender", p);
       if (snd) snd.onchange = (e) => S.ui.sender = e.target.value.trim();
       p.querySelectorAll("[data-drm]").forEach((b) => b.onclick = () => enqueue({ op: "delivery_remove", slot: +b.dataset.drm, label: b.dataset.label }));
+      const fix = $("#dFix", p);
+      if (fix) fix.onclick = () => enqueue({ op: "delivery_renumber" });
+      const col = $("#dCollect", p);
+      if (col) col.onclick = () => enqueue({ op: "delivery_collect_gil" });
       const gs = $("#dGilSend", p);
       if (gs) gs.onclick = () => {
         const v = parseInt($("#dGil", p).value, 10);

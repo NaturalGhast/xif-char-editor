@@ -224,7 +224,7 @@ class Character:
         # 1.2: the delivery box, both boxes (a new row has slot None: the server's trigger numbers it)
         cur.execute("SELECT box, slot, itemid, quantity, senderid, sender, received, sent FROM delivery_box "
                     "WHERE charid = ? ORDER BY box, slot", (c.charid,))
-        c.delivery = [{"box": int(b), "slot": int(s), "item": int(i), "qty": int(q), "senderid": int(sid or 0),
+        c.delivery = [{"box": int(b), "slot": int(s), "orig": int(s), "item": int(i), "qty": int(q), "senderid": int(sid or 0),
                        "sender": str(snd or ""), "received": int(rcv or 0), "sent": int(st or 0)}
                       for b, s, i, q, sid, snd, rcv, st in cur.fetchall()]
         c.clear_var_prefixes = set()
@@ -1087,6 +1087,7 @@ class Editor:
         if not SENDER_NAME.match(sender):
             raise EditError("A sender's name is 1-15 letters, digits, spaces, ' or -.")
         qty = int(qty)
+        self._delivery_tidy()
         shown_before = sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN)
         if str(itemid).lower() in ("gil", str(R.GIL_ITEM)):
             if not 1 <= qty <= R.GIL_MAX:
@@ -1136,10 +1137,11 @@ class Editor:
             self.auto(f"The delivery box shows {R.DELIVERY_SHOWN} at a time: the rest wait and move up as the box empties.")
 
     def delivery_remove(self, slot):
-        row = next((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and d["slot"] == int(slot)), None)
+        row = next((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and d.get("orig") == int(slot)), None)
         if row is None:
             return
         self.c.delivery.remove(row)
+        self._delivery_tidy()
         if row["item"] == R.GIL_ITEM:
             what = f"{row['qty']:,} gil"
         else:
@@ -1149,6 +1151,55 @@ class Editor:
         if row["senderid"]:
             self.warn(f"{row['sender'] or 'The sender'} is a character of this world: their own outgoing box may still "
                       f"list it as sent.")
+
+    def _delivery_tidy(self, quiet=False):
+        """Numbers what waits behind the 8 shown from 8 up again, with no gaps. The server's trigger numbers each new
+        delivery one past the highest, so while the box stays full the numbers only climb, and the server reads them as
+        one byte: past 255 a waiting row can't be moved up or taken out. Returns (renumbered, waiting)."""
+        waiting = sorted((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and not d.get("new")
+                          and d["slot"] >= R.DELIVERY_SHOWN), key=lambda d: d["slot"])
+        moved = 0
+        for n, d in enumerate(waiting):
+            if d["slot"] != R.DELIVERY_SHOWN + n:
+                d["slot"] = R.DELIVERY_SHOWN + n
+                moved += 1
+        if moved and not quiet and not getattr(self, "_tidy_noted", False):
+            self._tidy_noted = True
+            self.auto(f"The {len(waiting)} item{'s' if len(waiting) != 1 else ''} waiting in the delivery box renumbered "
+                      f"from {R.DELIVERY_SHOWN} up (the server can read only up to {R.DELIVERY_SLOT_MAX}).")
+        return moved, len(waiting)
+
+    def _delivery_still_too_many(self):
+        last = max((d["slot"] for d in self.c.delivery if d["box"] == R.DELIVERY_IN and not d.get("new")), default=0)
+        if last > R.DELIVERY_SLOT_MAX:
+            self.warn(f"Even renumbered, {last - R.DELIVERY_SLOT_MAX} waiting item(s) are numbered past "
+                      f"{R.DELIVERY_SLOT_MAX}, where the server can't read them: collect the auction gil or take "
+                      f"items out to make room.")
+
+    def delivery_renumber(self):
+        moved, waiting = self._delivery_tidy(quiet=True)
+        if moved:
+            self.change(f"Delivery box renumbered: the {waiting} waiting item{'s' if waiting != 1 else ''} now go from "
+                        f"{R.DELIVERY_SHOWN} to {R.DELIVERY_SHOWN + waiting - 1}.")
+            self._delivery_still_too_many()
+
+    def delivery_collect_gil(self):
+        """The gil waiting in the box (auction house sales, mostly) straight into the character's gil."""
+        c = self.c
+        rows = [d for d in c.delivery if d["box"] == R.DELIVERY_IN and d["item"] == R.GIL_ITEM and not d.get("new")]
+        if not rows:
+            return
+        total = sum(d["qty"] for d in rows)
+        if c.gil + total > R.GIL_MAX:
+            raise EditError(f"That's {total:,} gil, and {c.name} would go past {R.GIL_MAX:,}. Spend or lower the gil first.")
+        for d in rows:
+            c.delivery.remove(d)
+        old = c.gil
+        c.gil += total
+        self.change(f"{total:,} gil from {len(rows)} deliver{'ies' if len(rows) != 1 else 'y'} (auction sales) collected "
+                    f"from the delivery box: gil {old:,} -> {c.gil:,}.")
+        self._delivery_tidy()
+        self._delivery_still_too_many()
 
     def add_item(self, itemid, qty, container):
         container, qty = int(container), int(qty)
@@ -1523,6 +1574,8 @@ class Editor:
         "remove_item": lambda e, a: e.remove_item(a["container"], a["slot"]),
         "delivery_send": lambda e, a: e.delivery_send(a["item"], a.get("qty", 1), a.get("sender")),
         "delivery_remove": lambda e, a: e.delivery_remove(a["slot"]),
+        "delivery_renumber": lambda e, a: e.delivery_renumber(),
+        "delivery_collect_gil": lambda e, a: e.delivery_collect_gil(),
         "set_fame": lambda e, a: e.set_fame(a["area"], a.get("level"), a.get("points")),
         "key_item": lambda e, a: e.set_key_item(a["ki"], a["on"]),
         "title": lambda e, a: e.set_title(a["title"], bool(a.get("current"))),
@@ -1690,9 +1743,14 @@ def write(conn, before, after):
             cur.execute("UPDATE char_inventory SET quantity = ? WHERE charid = ? AND location = ? AND slot = ?",
                         (row["qty"], cid, *key))
     # the delivery box: rows taken out, then the new ones (the server's trigger gives them their slots, in this order)
-    kept = {(d["box"], d["slot"]) for d in a.delivery if not d.get("new")}
-    for box, slot in sorted({(d["box"], d["slot"]) for d in b.delivery} - kept):
+    kept = {(d["box"], d["orig"]) for d in a.delivery if not d.get("new")}
+    for box, slot in sorted({(d["box"], d["orig"]) for d in b.delivery} - kept):
         cur.execute("DELETE FROM delivery_box WHERE charid = ? AND box = ? AND slot = ?", (cid, box, slot))
+    moved = [d for d in a.delivery if not d.get("new") and d["slot"] != d["orig"]]
+    for n, d in enumerate(moved):          # out of the way first: two rows may swap numbers
+        cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot = ?", (60000 + n, cid, d["box"], d["orig"]))
+    for n, d in enumerate(moved):
+        cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot = ?", (d["slot"], cid, d["box"], 60000 + n))
     for d in a.delivery:
         if d.get("new"):
             cur.execute("INSERT INTO delivery_box (charid, charname, box, slot, itemid, itemsubid, quantity, extra, senderid, sender) "
