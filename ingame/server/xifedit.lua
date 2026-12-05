@@ -5,6 +5,8 @@
 -- the "xifedit:" lines this module answers with; it keeps them out of the chat log.
 --
 -- ONLY FOR YOUR OWN WORLD, PLAYED ON THIS PC. The command answers nothing but a refusal when:
+--   * the server is not an XI: Forever Offline world started by its launcher: the launcher writes coop_config.lua at
+--     every start and the world loads its co-op script (custom/late/coop.lua); a server without both is refused;
 --   * the character is a co-op visitor (it came from another world over the network);
 --   * the world is hosting co-op (the launcher then points the game at a network address, so other PCs can play in it).
 -- With hosting off, the launcher points every zone at 127.0.0.1: only a game on this PC can be in the world at all.
@@ -17,7 +19,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.1'
+local VERSION = '0.2'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -28,28 +30,33 @@ local function line(player, text)
     player:printToPlayer(PREFIX .. text, xi.msg.channel.SYSTEM_3)
 end
 
--- The world is private (not hosting co-op)? Read again at every command: the launcher rewrites it at every PLAY.
--- No file: the launcher never set co-op up, so every zone points at this PC. A file that can't be read: not private.
-local function worldIsPrivate(load)
+-- The launcher's word on this world, read again at every command (it rewrites the file at every PLAY):
+-- 'private', 'hosting', or nil when there is no such file, or one that can't be read (then this is no world the
+-- XI: Forever Offline launcher started, or not one it can vouch for).
+local function worldState(load)
     local chunk = (load or loadfile)(COOP_CONFIG)
     if not chunk then
-        return true
+        return nil
     end
 
     local ok, cfg = pcall(chunk)
-    if not ok or type(cfg) ~= 'table' then
-        return false
+    if not ok or type(cfg) ~= 'table' or type(cfg.hosting) ~= 'boolean' then
+        return nil
     end
 
-    return cfg.hosting ~= true
+    return cfg.hosting and 'hosting' or 'private'
+end
+
+local function worldIsPrivate(load)
+    return worldState(load) == 'private'
+end
+
+local function hasCoopScript()
+    return type(xi.coop) == 'table' and type(xi.coop.isGuest) == 'function'
 end
 
 local function isVisitor(player)
-    if xi.coop and xi.coop.isGuest then
-        return xi.coop.isGuest(player)
-    end
-
-    return player:getCharVar('COOP_GUEST') == 1
+    return xi.coop.isGuest(player) or player:getCharVar('COOP_GUEST') == 1
 end
 
 -- why this player may not use the editor (nil = may)
@@ -58,11 +65,17 @@ local function refusal(player, load)
         return 'notpc', 'Only a player character can use the character editor.'
     end
 
+    local state = worldState(load)
+    if state == nil or not hasCoopScript() then
+        return 'notxifo', 'The character editor works only in an XI: Forever Offline world started from its launcher, ' ..
+            'on this PC.'
+    end
+
     if isVisitor(player) then
         return 'visitor', 'Visitors from another world cannot use the character editor here.'
     end
 
-    if not worldIsPrivate(load) then
+    if state ~= 'private' then
         return 'hosting', 'This world is open to co-op visitors: the character editor works only while it is private ' ..
             '(turn hosting off on the launcher\'s CO-OP page, then PLAY again).'
     end

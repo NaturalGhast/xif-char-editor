@@ -33,7 +33,8 @@ class ServerModuleTests(unittest.TestCase):
             xi = { msg = { channel = { SYSTEM_3 = 3 } }, objType = { PC = 1 }, module = {} }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
-            coop_file = nil   -- what modules/custom/lua/coop_config.lua holds (nil: no file)
+            coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
+            xi.coop = { isGuest = function(p) return false end }     -- XI: Forever Offline's co-op script (coop.lua)
             loadfile = function(path)
                 if path ~= 'modules/custom/lua/coop_config.lua' or coop_file == nil then return nil end
                 return load(coop_file)
@@ -56,14 +57,16 @@ class ServerModuleTests(unittest.TestCase):
         """)
         self.lua.execute(_read(SERVER))
 
-    def run_cmd(self, action, guest=False, coop=None):
+    PRIVATE = "return { hosting = false, world = 'w' }"
+
+    def run_cmd(self, action, guest=False, coop=PRIVATE):
         self.lua.globals().coop_file = coop
         player = self.lua.eval(f"make_player({'true' if guest else 'false'})")
         self.lua.globals().commands.xifedit.onTrigger(player, action)
         return list(player.said.values())
 
     def test_owner_on_a_private_world(self):
-        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.1|private"])
+        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.2|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
         self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18", "xifedit:end|state"])
 
@@ -72,12 +75,17 @@ class ServerModuleTests(unittest.TestCase):
         self.assertEqual(len(said), 1)
         self.assertTrue(said[0].startswith("xifedit:refused|hosting|"))
 
-    def test_unreadable_coop_config_refuses(self):
-        said = self.run_cmd("hello", coop="error('broken')")
-        self.assertTrue(said[0].startswith("xifedit:refused|hosting|"))
+    def test_not_an_xifo_world_refuses(self):
+        """No co-op file from the launcher (another server), a broken one, or no co-op script: refused, for everyone."""
+        for coop in (None, "error('broken')", "return 'x'", "return { world = 'w' }"):
+            said = self.run_cmd("hello", coop=coop)
+            self.assertEqual(len(said), 1, coop)
+            self.assertTrue(said[0].startswith("xifedit:refused|notxifo|"), coop)
+        self.lua.execute("xi.coop = nil")
+        self.assertTrue(self.run_cmd("state")[0].startswith("xifedit:refused|notxifo|"))
 
     def test_visitor_refused(self):
-        said = self.run_cmd("state", guest=True)
+        said = self.run_cmd("state", guest=True)              # the character variable alone is enough
         self.assertEqual(len(said), 1)
         self.assertTrue(said[0].startswith("xifedit:refused|visitor|"))
 
