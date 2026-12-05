@@ -13,7 +13,7 @@ try {
     $zip = Join-Path $root "build\XIForeverCharEditor-$version.zip"
     if (Test-Path $zip) { Remove-Item $zip }
     Copy-Item README.md build\dist\XIForeverCharEditor\README.md
-    Copy-Item docs build\dist\XIForeverCharEditor\docs -Recurse -Force
+    # no screenshots in the zip: docs\ stays out of the app and the in-game files
     Compress-Archive -Path build\dist\XIForeverCharEditor -DestinationPath $zip
     "Built $zip ({0:N1} MB)" -f ((Get-Item $zip).Length / 1MB)
 } finally { Pop-Location }

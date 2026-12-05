@@ -15,3 +15,4 @@ backups/
 # Local tool and log files
 .claude/
 *.log
+docs/shots/
