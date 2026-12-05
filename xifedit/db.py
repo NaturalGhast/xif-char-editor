@@ -139,6 +139,50 @@ class Database:
             handle.write(data)
         return path
 
+    # -- the delivery box: not in the launcher's backups, so the editor keeps it in a file beside the backup it made --
+    DELIVERY_COLS = ("box", "slot", "itemid", "itemsubid", "quantity", "extra", "senderid", "sender", "received", "sent")
+
+    def backup_delivery(self, conn, charid, backup_path):
+        cur = conn.cursor()
+        cur.execute(f"SELECT charname, {', '.join(self.DELIVERY_COLS)} FROM delivery_box WHERE charid = ? ORDER BY box, slot",
+                    (int(charid),))
+        rows = []
+        for row in cur.fetchall():
+            rec = dict(zip(("charname",) + self.DELIVERY_COLS, row))
+            rec["extra"] = None if rec["extra"] is None else bytes(rec["extra"]).hex()
+            rows.append(rec)
+        conn.rollback()
+        with open(backup_path[:-4] + ".delivery.json", "w", encoding="utf-8") as handle:
+            json.dump({"charid": int(charid), "rows": rows}, handle)
+
+    def restore_delivery(self, conn, charid, filename):
+        """Puts the delivery box back as it was, when the editor saved it with that backup. None = it didn't."""
+        path = os.path.join(self.backup_dir, filename[:-4] + ".delivery.json")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as handle:
+            rows = json.load(handle)["rows"]
+        cur = conn.cursor()
+        try:
+            cur.execute("DELETE FROM delivery_box WHERE charid = ?", (int(charid),))
+            for n, r in enumerate(rows):
+                # the server's trigger renumbers incoming rows on INSERT: each goes in at a free number, then back to its slot
+                cur.execute(f"INSERT INTO delivery_box (charid, charname, {', '.join(self.DELIVERY_COLS)}) "
+                            f"VALUES (?, ?, {', '.join('?' * len(self.DELIVERY_COLS))})",
+                            (int(charid), r["charname"], r["box"], 30000 + n, r["itemid"], r["itemsubid"], r["quantity"],
+                             None if r["extra"] is None else bytes.fromhex(r["extra"]), r["senderid"], r["sender"],
+                             r["received"], r["sent"]))
+                cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot < 30000",
+                            (30000 + n, int(charid), r["box"]))      # the row just put in (the others are all 30000+)
+            for n, r in enumerate(rows):
+                cur.execute("UPDATE delivery_box SET slot = ? WHERE charid = ? AND box = ? AND slot = ?",
+                            (r["slot"], int(charid), r["box"], 30000 + n))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return len(rows)
+
     def backups(self, name=None):
         try:
             files = [f for f in os.listdir(self.backup_dir) if f.endswith(".zip") and "-before-" in f]

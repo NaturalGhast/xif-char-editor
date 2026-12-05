@@ -406,6 +406,49 @@ class EditorTests(unittest.TestCase):
         self.svc.apply(self.char, [{"op": "set_merit", "merit": m["id"], "upgrades": 0}])
         self.assertNotIn(str(m["id"]), self.svc.state(self.char)["merits"])
 
+    def _clear_delivery(self):
+        conn = self.svc.db.connect()
+        conn.cursor().execute("DELETE FROM delivery_box WHERE charid = ?", (self.char,))
+        conn.commit()
+        conn.close()
+
+    def test_delivery_box(self):
+        self._clear_delivery()                       # the launcher's baseline backups leave the box out
+        try:
+            r = self.svc.apply(self.char, [{"op": "delivery_send", "item": 4116, "qty": 30, "sender": "Tester"},   # Hi-Potion
+                                           {"op": "delivery_send", "item": "gil", "qty": 5000},
+                                           {"op": "delivery_send", "item": 16555, "qty": 1}])                  # Ridill (Rare)
+            self.assertTrue(r["written"])
+            self.assertTrue(os.path.exists(r["backup"][:-4] + ".delivery.json"))
+            inc = [d for d in self.svc.state(self.char)["delivery"] if d["box"] == 1]
+            potions = [d for d in inc if d["item"] == 4116]
+            self.assertEqual(sum(d["qty"] for d in potions), 30)
+            self.assertGreater(len(potions), 1)                                      # in stacks
+            self.assertTrue(all(d["sender"] == "Tester" for d in potions))
+            self.assertTrue(all(d["slot"] >= 8 for d in inc))                         # numbered by the server's trigger
+            self.assertFalse(any(d["waiting"] for d in inc[:8]))
+            gil = next(d for d in inc if d["item"] == 65535)
+            self.assertEqual((gil["qty"], gil["sender"], gil["name"]), (5000, "Moogle", "Gil"))
+            # a second Rare one (in the box already counts); a bad sender name; a currency item
+            p = self.plan({"op": "delivery_send", "item": 16555, "qty": 1})
+            self.assertEqual(p["errors"][0]["req"], "rare:16555")
+            p = self.plan({"op": "add_item", "item": 16555, "qty": 1, "container": 0})
+            self.assertEqual(p["errors"][0]["req"], "rare:16555")
+            self.assertTrue(self.plan({"op": "delivery_send", "item": 4116, "qty": 1, "sender": "x" * 16})["errors"])
+            self.assertTrue(self.plan({"op": "delivery_send", "item": 4116, "qty": 0})["errors"])
+            # taking one out
+            self.svc.apply(self.char, [{"op": "delivery_remove", "slot": gil["slot"]}])
+            self.assertFalse(any(d["item"] == 65535 for d in self.svc.state(self.char)["delivery"]))
+            # the first backup puts the box back as it was then: empty
+            self.svc.restore(self.char, os.path.basename(r["backup"]))
+            self.assertEqual(self.svc.state(self.char)["delivery"], [])
+            # and the second one, with what was in it before the gil came out
+            r2 = self.svc.apply(self.char, [{"op": "delivery_send", "item": 4116, "qty": 1}])
+            self.svc.restore(self.char, os.path.basename(r2["backup"]))
+            self.assertEqual(self.svc.state(self.char)["delivery"], [])
+        finally:
+            self._clear_delivery()
+
     def test_refused_edit_writes_nothing(self):
         with self.assertRaises(EditorError):
             self.svc.apply(self.char, [{"op": "set_gil", "amount": 5}, {"op": "set_level", "job": "PLD", "level": 75}])

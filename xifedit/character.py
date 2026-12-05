@@ -87,6 +87,7 @@ def item_refusal(rules, item):
 
 # ----------------------------------------------------------------- the character
 JOB_COLS = R.JOB_COLUMNS
+SENDER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 '-]{0,14}$")
 EDITED_VARS = (R.LOCKER_EXPIRY_VAR, R.LOCKER_ACCESS_VAR)
 UNLOCK_COLS = R.OUTPOST_COLUMNS + ("runic_portal",)
 
@@ -219,6 +220,13 @@ class Character:
         c.merit_points = int(row[0] or 0) if row else 0
         cur.execute("SELECT meritid, upgrades FROM char_merit WHERE charid = ?", (c.charid,))
         c.merits = {int(m): int(u) for m, u in cur.fetchall() if int(u or 0) > 0}
+
+        # 1.2: the delivery box, both boxes (a new row has slot None: the server's trigger numbers it)
+        cur.execute("SELECT box, slot, itemid, quantity, senderid, sender, received, sent FROM delivery_box "
+                    "WHERE charid = ? ORDER BY box, slot", (c.charid,))
+        c.delivery = [{"box": int(b), "slot": int(s), "item": int(i), "qty": int(q), "senderid": int(sid or 0),
+                       "sender": str(snd or ""), "received": int(rcv or 0), "sent": int(st or 0)}
+                      for b, s, i, q, sid, snd, rcv, st in cur.fetchall()]
         c.clear_var_prefixes = set()
         conn.rollback()
         return c
@@ -1067,7 +1075,80 @@ class Editor:
             self.c.gil = amount
 
     def _holds(self, itemid):
-        return any(r["item"] == itemid for r in self.c.items.values())
+        """In a bag, or waiting in the delivery box (where a Rare one couldn't be taken out)."""
+        return (any(r["item"] == itemid for r in self.c.items.values())
+                or any(d["box"] == R.DELIVERY_IN and d["item"] == itemid for d in self.c.delivery))
+
+    # ------------------------------------------------------------- the delivery box
+    def delivery_send(self, itemid, qty, sender=None):
+        """Items (or gil) into the incoming delivery box, as mail from `sender`, the way the launcher sends them."""
+        c = self.c
+        sender = str(sender or "").strip() or R.DELIVERY_SENDER
+        if not SENDER_NAME.match(sender):
+            raise EditError("A sender's name is 1-15 letters, digits, spaces, ' or -.")
+        qty = int(qty)
+        shown_before = sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN)
+        if str(itemid).lower() in ("gil", str(R.GIL_ITEM)):
+            if not 1 <= qty <= R.GIL_MAX:
+                raise EditError(f"Send 1 to {R.GIL_MAX:,} gil.")
+            c.delivery.append({"box": R.DELIVERY_IN, "slot": None, "item": R.GIL_ITEM, "qty": qty, "senderid": 0,
+                               "sender": sender, "extra": None, "new": True})
+            self.change(f"{qty:,} gil sent to the delivery box, from {sender}.")
+            stacks = 1
+        else:
+            item = self.cat.item(self.conn, itemid)
+            if item is None:
+                raise EditError(f"There is no item {itemid}.")
+            name = R.pretty(item["name"])
+            why = item_refusal(self.rules, item)
+            if why:
+                raise EditError(f"{name} can't be sent: "
+                                f"{'it is a currency (send gil instead)' if why.startswith('currency') else why}.")
+            if qty < 1:
+                raise EditError("Send at least one.")
+            if item["flags"] & R.ITEM_FLAG_RARE:
+                have = self._holds(item["id"])
+                self._require(f"rare:{item['id']}", qty == 1 and not have,
+                              f"{name} is Rare: a character can hold only one"
+                              f"{f' and {c.name} already has one (or one waits in the box)' if have else ''}. The game "
+                              f"won't hand out a second from the box. Bypass the requirement to send it anyway.",
+                              f"{name} is Rare (a character normally holds only one).")
+            stack = item["stack"]
+            stacks = -(-qty // stack)
+            if stacks > R.DELIVERY_MAX_STACKS:
+                raise EditError(f"That's {stacks} stacks of {name}: send at most {R.DELIVERY_MAX_STACKS} at a time.")
+            charges = self.cat.charges.get(item["id"])
+            left = qty
+            while left > 0:
+                put = min(stack, left)
+                extra = bytearray(24)
+                if charges:
+                    extra[1] = min(255, charges)
+                c.delivery.append({"box": R.DELIVERY_IN, "slot": None, "item": item["id"], "qty": put, "senderid": 0,
+                                   "sender": sender, "extra": bytes(extra), "new": True})
+                left -= put
+            self.change(f"{qty} x {name} sent to the delivery box, from {sender}"
+                        f"{f' ({stacks} stacks)' if stacks > 1 else ''}.")
+            if item["flags"] & R.ITEM_FLAG_EX:
+                self.warn(f"{name} is Ex: it can't be traded away again.")
+        if shown_before + stacks > R.DELIVERY_SHOWN and not getattr(self, "_box_noted", False):
+            self._box_noted = True
+            self.auto(f"The delivery box shows {R.DELIVERY_SHOWN} at a time: the rest wait and move up as the box empties.")
+
+    def delivery_remove(self, slot):
+        row = next((d for d in self.c.delivery if d["box"] == R.DELIVERY_IN and d["slot"] == int(slot)), None)
+        if row is None:
+            return
+        self.c.delivery.remove(row)
+        if row["item"] == R.GIL_ITEM:
+            what = f"{row['qty']:,} gil"
+        else:
+            item = self.cat.item(self.conn, row["item"])
+            what = f"{row['qty']} x {R.pretty(item['name']) if item else row['item']}"
+        self.change(f"{what} from {row['sender'] or 'someone'} taken out of the delivery box (gone, not put in a bag).")
+        if row["senderid"]:
+            self.warn(f"{row['sender'] or 'The sender'} is a character of this world: their own outgoing box may still "
+                      f"list it as sent.")
 
     def add_item(self, itemid, qty, container):
         container, qty = int(container), int(qty)
@@ -1440,6 +1521,8 @@ class Editor:
         "set_gil": lambda e, a: e.set_gil(a["amount"]),
         "add_item": lambda e, a: e.add_item(a["item"], a.get("qty", 1), a.get("container", 0)),
         "remove_item": lambda e, a: e.remove_item(a["container"], a["slot"]),
+        "delivery_send": lambda e, a: e.delivery_send(a["item"], a.get("qty", 1), a.get("sender")),
+        "delivery_remove": lambda e, a: e.delivery_remove(a["slot"]),
         "set_fame": lambda e, a: e.set_fame(a["area"], a.get("level"), a.get("points")),
         "key_item": lambda e, a: e.set_key_item(a["ki"], a["on"]),
         "title": lambda e, a: e.set_title(a["title"], bool(a.get("current"))),
@@ -1606,6 +1689,17 @@ def write(conn, before, after):
         elif old["qty"] != row["qty"]:
             cur.execute("UPDATE char_inventory SET quantity = ? WHERE charid = ? AND location = ? AND slot = ?",
                         (row["qty"], cid, *key))
+    # the delivery box: rows taken out, then the new ones (the server's trigger gives them their slots, in this order)
+    kept = {(d["box"], d["slot"]) for d in a.delivery if not d.get("new")}
+    for box, slot in sorted({(d["box"], d["slot"]) for d in b.delivery} - kept):
+        cur.execute("DELETE FROM delivery_box WHERE charid = ? AND box = ? AND slot = ?", (cid, box, slot))
+    for d in a.delivery:
+        if d.get("new"):
+            cur.execute("INSERT INTO delivery_box (charid, charname, box, slot, itemid, itemsubid, quantity, extra, senderid, sender) "
+                        "VALUES (?, ?, ?, 0, ?, 0, ?, ?, 0, ?)", (cid, a.name[:15], d["box"], d["item"], d["qty"], d["extra"],
+                                                                d["sender"][:15]))
+    if a.name != b.name:
+        cur.execute("UPDATE delivery_box SET charname = ? WHERE charid = ? AND box = ?", (a.name[:15], cid, R.DELIVERY_IN))
     if a.bag_sizes != b.bag_sizes:
         if not b.has_storage:
             cur.execute("INSERT INTO char_storage (charid) VALUES (?)", (cid,))

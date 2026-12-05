@@ -84,6 +84,9 @@ function describe(r) {
     case "set_gil": return `Gil → ${num(r.amount)}`;
     case "add_item": return `Give ${r.qty} × ${r.label || r.item} → ${c.containers.find((x) => x.id === r.container)?.name}`;
     case "remove_item": return `Remove ${r.label || "item"} (${c.containers.find((x) => x.id === r.container)?.name} slot ${r.slot})`;
+    case "delivery_send": return r.item === "gil" ? `Send ${num(r.qty)} gil → delivery box (from ${r.sender || "Moogle"})`
+      : `Send ${r.qty} × ${r.label || r.item} → delivery box (from ${r.sender || "Moogle"})`;
+    case "delivery_remove": return `Take ${r.label || "item"} out of the delivery box`;
     case "set_fame": return `${c.fame_areas.find((x) => x.key === r.area)?.name} fame → level ${r.level}`;
     case "key_item": return `${r.on ? "Give" : "Take"} key item “${kiName(r.ki)}”`;
     case "title": return r.current ? `Show title “${titleName(r.title)}”` : `Earn title “${titleName(r.title)}”`;
@@ -132,6 +135,8 @@ function keyOf(r) {
     case "set_fame": return "fame:" + r.area;
     case "remove_item": return `rm:${r.container}:${r.slot}`;
     case "add_item": return null;
+    case "delivery_send": return null;
+    case "delivery_remove": return `drm:${r.slot}`;
     case "learn_all": return "la:" + r.scope;
     case "title": return r.current ? "title:current" : "title:" + r.title;
     case "outpost": return "op:" + r.region;
@@ -333,11 +338,21 @@ function render() {
   if (!S.state || !S.catalog) return;
   const fn = TABS[S.tab];
   const panel = $("#panel");
-  const scroll = panel.querySelector(".list")?.scrollTop;
+  // A redraw after each click would put every scrolling list back at the top: each one's place is kept, found again
+  // by the heading it sits under (a bag's name, "Delivery box"...), and the page's own scroll too.
+  const listKey = (el, i) => {
+    const h = el.closest(".card, .bag")?.querySelector("h3, h4");
+    const text = h ? [...h.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim() : "";
+    return `${S.tab}|${text || "#" + i}`;
+  };
+  const kept = {};
+  panel.querySelectorAll(".list").forEach((el, i) => { if (el.scrollTop) kept[listKey(el, i)] = el.scrollTop; });
+  const pageY = window.scrollY, panelY = panel.scrollTop;
   panel.innerHTML = fn.html();
   fn.bind?.(panel);
-  const list = panel.querySelector(".list");
-  if (list && scroll) list.scrollTop = scroll;
+  panel.querySelectorAll(".list").forEach((el, i) => { const y = kept[listKey(el, i)]; if (y) el.scrollTop = y; });
+  if (panel.scrollTop !== panelY) panel.scrollTop = panelY;
+  if (window.scrollY !== pageY) window.scrollTo(0, pageY);
 }
 
 const queued = (pred) => S.queue.find(pred);
@@ -359,6 +374,28 @@ function bindChecklist(p, op, field, have, attr, parse = (v) => v) {
     else enqueue({ op, [field]: id, on: cb.checked });
   });
   p.querySelectorAll(`[data-${attr}all]`).forEach((b) => b.onclick = () => enqueue({ op, [field]: "all", on: b.dataset[attr + "all"] === "1" }));
+}
+
+// The delivery box card on the Items tab: what waits to be taken out (removable), what the character sent (read only).
+function deliveryCard() {
+  const s = S.state;
+  const inc = s.delivery.filter((d) => d.box === 1), out = s.delivery.filter((d) => d.box === 2);
+  const what = (d) => d.item === 65535 ? `${num(d.qty)} gil` : `${esc(d.name)}${d.qty > 1 ? ` × ${d.qty}` : ""}`;
+  const rows = inc.map((d) => {
+    const rq = queued((r) => r.op === "delivery_remove" && r.slot === d.slot);
+    const label = d.item === 65535 ? `${num(d.qty)} gil` : `${d.name}${d.qty > 1 ? ` × ${d.qty}` : ""}`;
+    return `<div class="item ${rq ? "pending" : ""}"><span class="grow">${what(d)} <span class="muted small">from ${esc(d.sender || "?")}</span>
+      ${d.waiting ? '<span class="tag">waiting for room</span>' : ""}</span>
+      <button class="danger" data-drm="${d.slot}" data-label="${esc(label)}" ${rq ? "disabled" : ""}>Remove</button></div>`;
+  }).join("");
+  const sent = out.map((d) => `<div class="item"><span class="grow">${what(d)}</span><span class="muted small">${d.received ? "taken by the other side" : d.sent ? "sent" : "not sent yet"}</span></div>`).join("");
+  return `<div class="card"><h3>Delivery box <span class="muted small">${inc.length} to take out</span></h3>
+    ${rows ? `<div class="list">${rows}</div>` : '<p class="muted small">Nothing in the incoming box.</p>'}
+    <div class="row"><label>Send gil <input id="dGil" type="number" min="1" max="999999999" style="width:150px"></label>
+      <button id="dGilSend">Send</button><span class="muted small">from ${esc(S.ui.sender || "Moogle")}</span></div>
+    ${sent ? `<h4>Sent by ${esc(s.name)}</h4><div class="list">${sent}</div><p class="muted small">The outgoing box is shown only: those items are on their way to other characters.</p>` : ""}
+    <p class="muted small">The box shows 8 at a time; the rest wait for room (marked) and move up as it empties. Removing an item deletes it:
+      it isn't put in a bag. To give items by mail, pick "Delivery box" under Give items.</p></div>`;
 }
 
 const TABS = {
@@ -787,9 +824,13 @@ const TABS = {
         <div class="card"><h3>Give items</h3><div class="row">
           <input id="itemQ" type="search" placeholder="search items (2+ letters)" value="${esc(ui.itemQ || "")}">
           <label>Qty <input id="itemQty" type="number" min="1" value="${ui.itemQty || 1}"></label>
-          <label>to <select id="itemBag">${s.bags.map((b) => `<option value="${b.id}" ${b.id === (ui.itemBag ?? 0) ? "selected" : ""}>${esc(b.name)} (${b.size - b.used} free)</option>`).join("")}</select></label></div>
-          <p class="muted small">Stacks fill up to the item's stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.</p>
+          <label>to <select id="itemBag">${s.bags.map((b) => `<option value="${b.id}" ${b.id === (ui.itemBag ?? 0) ? "selected" : ""}>${esc(b.name)} (${b.size - b.used} free)</option>`).join("")}
+            <option value="delivery" ${ui.itemBag === "delivery" ? "selected" : ""}>Delivery box (as mail)</option></select></label>
+          ${ui.itemBag === "delivery" ? `<label>from <input id="itemSender" maxlength="15" style="width:120px" value="${esc(ui.sender || "Moogle")}"></label>` : ""}</div>
+          <p class="muted small">Stacks fill up to the item's stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.
+            Sent to the delivery box, items arrive as mail from the name you give and are taken out in the game, at any Mog House or delivery moogle.</p>
           ${results ? `<div class="list">${results}</div>` : ""}</div>
+        ${deliveryCard()}
         <h3>Bags</h3><div class="grid2">${bags}</div>`;
     },
     bind(p) {
@@ -801,7 +842,15 @@ const TABS = {
         else enqueue({ op: "set_points", column: col, amount: v });
       });
       $("#itemQty", p).onchange = (e) => S.ui.itemQty = Math.max(1, parseInt(e.target.value, 10) || 1);
-      $("#itemBag", p).onchange = (e) => S.ui.itemBag = +e.target.value;
+      $("#itemBag", p).onchange = (e) => { S.ui.itemBag = e.target.value === "delivery" ? "delivery" : +e.target.value; render(); };
+      const snd = $("#itemSender", p);
+      if (snd) snd.onchange = (e) => S.ui.sender = e.target.value.trim();
+      p.querySelectorAll("[data-drm]").forEach((b) => b.onclick = () => enqueue({ op: "delivery_remove", slot: +b.dataset.drm, label: b.dataset.label }));
+      const gs = $("#dGilSend", p);
+      if (gs) gs.onclick = () => {
+        const v = parseInt($("#dGil", p).value, 10);
+        if (v > 0) enqueue({ op: "delivery_send", item: "gil", qty: v, sender: S.ui.sender || "Moogle" });
+      };
       $("#itemQ", p).oninput = (e) => {
         S.ui.itemQ = e.target.value;
         clearTimeout(S.ui.it);
@@ -812,7 +861,8 @@ const TABS = {
       };
       p.querySelectorAll("[data-add]").forEach((b) => b.onclick = () => {
         const qty = b.dataset.rare === "1" ? 1 : (S.ui.itemQty || 1);
-        enqueue({ op: "add_item", item: +b.dataset.add, qty, container: S.ui.itemBag ?? 0, label: b.dataset.label });
+        if (S.ui.itemBag === "delivery") enqueue({ op: "delivery_send", item: +b.dataset.add, qty, sender: S.ui.sender || "Moogle", label: b.dataset.label });
+        else enqueue({ op: "add_item", item: +b.dataset.add, qty, container: S.ui.itemBag ?? 0, label: b.dataset.label });
       });
       p.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => {
         const [container, slot] = b.dataset.rm.split(":").map(Number);

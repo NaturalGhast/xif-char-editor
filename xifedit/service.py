@@ -150,13 +150,14 @@ class Service:
             c = Character.load(conn, charid)
             cat = self.catalog_data(conn)
             names = {}
-            ids = sorted({r["item"] for r in c.items.values()})
+            ids = sorted({r["item"] for r in c.items.values()} | {d["item"] for d in c.delivery})
             if ids:
                 cur = conn.cursor()
                 cur.execute(f"SELECT itemid, name FROM item_basic WHERE itemid IN ({','.join('?' * len(ids))})", ids)
                 names = {int(i): R.pretty(n) for i, n in cur.fetchall()}
                 conn.rollback()
             equipped = {where for where in c.equip.values()}
+            incoming = sorted(d["slot"] for d in c.delivery if d["box"] == R.DELIVERY_IN)   # the box shows the first 8
             quests = {}
             for log in range(R.QUEST_LOGS):
                 if self.rules.quest_log_in_era(log):
@@ -180,6 +181,11 @@ class Service:
                                      "equipped": (l, s) in equipped}
                                     for (l, s), r in sorted(c.items.items()) if l == loc]}
                          for loc in R.CONTAINERS if c.bag_sizes.get(loc, 0) > 0],
+                "delivery": [{"box": d["box"], "slot": d["slot"], "item": d["item"], "qty": d["qty"], "sender": d["sender"],
+                              "name": "Gil" if d["item"] == R.GIL_ITEM else names.get(d["item"], str(d["item"])),
+                              "waiting": d["box"] == R.DELIVERY_IN and incoming.index(d["slot"]) >= R.DELIVERY_SHOWN,
+                              "player": bool(d["senderid"]), "sent": bool(d["sent"]), "received": bool(d["received"])}
+                             for d in c.delivery],
                 "quests": quests,
                 "features": self._features(c, Editor(conn, self.rules, cat, c)),
                 "skills": self._skills(c, Editor(conn, self.rules, cat, c)),
@@ -277,6 +283,8 @@ class Service:
                 if not [line for line in editor.log if line["kind"] != "warn"]:
                     return {"log": [], "backup": None, "written": False}
                 backup = self.db.backup(conn, editor.before.charid, editor.before.name)
+                if editor.c.delivery != editor.before.delivery:     # the launcher's backups leave the delivery box out
+                    self.db.backup_delivery(conn, editor.before.charid, backup)
                 try:
                     write(conn, editor.before, editor.c)
                     conn.commit()
@@ -295,7 +303,8 @@ class Service:
                 if blockers:
                     raise EditorError(" ".join(blockers))
                 summary = self.db.restore(conn, filename)
-                return {"restored": filename, "summary": summary}
+                delivery = self.db.restore_delivery(conn, int(charid), filename)
+                return {"restored": filename, "summary": summary, "delivery": delivery}
             finally:
                 conn.close()
 

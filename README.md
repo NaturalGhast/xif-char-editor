@@ -28,7 +28,7 @@ Windows SmartScreen may warn the first time, since the exe isn't code-signed: cl
 4. Pick a character. Make your changes in the tabs: they line up under **Pending changes**, each one showing what it will do. Nothing is written yet.
 5. Press **Apply**. The editor first saves a backup of the character, then writes everything in one go.
 
-To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op page › Restore. Backups go to the `backups` folder of your XI: Forever Offline folder, in the launcher's own format.
+To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op page › Restore. Backups go to the `backups` folder of your XI: Forever Offline folder, in the launcher's own format. The launcher's backups leave out the delivery box, so when a change touches it, the editor also saves the box in a `.delivery.json` file beside the backup. Restoring from the editor's Backups tab puts the box back too; the launcher's Restore doesn't.
 
 ## What you can change
 
@@ -41,7 +41,7 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 | Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Quest weapon skills. Craft levels and guild ranks. |
 | Missions | How far the nation's story, Rise of the Zilart and Treasures of Aht Urhgan are done, with the nation rank and titles they give. |
 | Merits | Merit upgrades and unspent merit points. |
-| Items & Points | Give items to any bag, remove items, set gil. Conquest points, Imperial Standing, assault points, Zeni and guild points. |
+| Items & Points | Give items to any bag, remove items, set gil. The delivery box: see what waits there, take things out, or send items and gil by mail. Conquest points, Imperial Standing, assault points, Zeni and guild points. |
 | Fame | San d'Oria, Bastok, Windurst and Norg fame levels. |
 | Quests | Any quest of the world's era: not started, in progress or complete. |
 | Key Items, Titles | Give or take key items, sorted into categories (maps, claim slips, each mission and quest line…). Earn titles and choose the one shown. |
@@ -108,6 +108,7 @@ A hardcore character can be edited, with a warning.
 | Missions | Done in order from the first: the missions are flagged complete, their progress variables cleared, and the next one becomes current (a nation's next mission is taken from a gate guard). The nation rank is the highest the done missions give, rank points reset. Titles are given; key items and gil are not. |
 | Merits | Each merit up to its own maximum and its category's shared one, from the world's `server\data\merits.yaml` with the era module's changes. Merits of jobs outside the era are left out. The merit points upgrades cost aren't taken. |
 | Points | 0 to 9,999,999 each, only those of the era's expansions. |
+| Delivery box | Items and gil sent to the incoming box arrive as mail from a name you choose, in stacks, the way the launcher sends them; the server numbers them and the box shows 8 at a time. The Rare rule counts what waits in the box. Items taken out are deleted, not moved to a bag. What the character sent is shown only. |
 | Allegiance | The game charges gil for a change of allegiance at rank 1–3; that isn't charged here. Rank points reset and Expeditionary Force insignias are taken, as the game does. |
 | Send home | Moves the character to its home point, as returning home after a KO would. Useful when it is stuck. |
 | Warps | Home Points and Survival Guides of the era, registered one by one or all at once. |

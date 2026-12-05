@@ -112,6 +112,11 @@ DEFAULT_FAME_POINTS = (0, 50, 125, 225, 325, 425, 488, 550, 613)   # level 1..9 
 # ----- items and bags -----
 GIL_ITEM = 65535
 GIL_MAX = 999_999_999
+# the delivery box (delivery_box): box 1 is what comes in, box 2 what the character sends. The box shows 8 at a time
+# (slots 0-7); the server's own trigger (delivery_box_insert) numbers new incoming rows from 8 up, and they wait there.
+DELIVERY_IN, DELIVERY_OUT, DELIVERY_SHOWN = 1, 2, 8
+DELIVERY_SENDER = "Moogle"
+DELIVERY_MAX_STACKS = 100
 # container id -> (label, char_storage column). Only bags of the era; the Mog House "storage" (2) holds furniture only
 CONTAINERS = {0: ("Inventory", "inventory"), 1: ("Mog Safe", "safe"), 4: ("Mog Locker", "locker"),
               5: ("Mog Satchel", "satchel"), 6: ("Mog Sack", "sack"), 7: ("Mog Case", "case")}
