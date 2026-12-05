@@ -41,6 +41,9 @@ local S = {
     filter = { cat = nil, group = nil, job = 0, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
                giveable = { true }, sort = 'name' },
     openGroups = {},      -- the item categories opened in the browser
+    giveBag = 0,          -- the bag the browser gives to
+    openBags = { [0] = true },
+    moves = {},           -- items given for another bag, being moved there: { bag, id, slot, qty, since, sentAt }
     queue = {},           -- the pending changes: { key, action, title, auto = { lines }, note, ok, answer }
     applying = false,     -- Apply is sending the queue
     current = nil,        -- the change the server is answering
@@ -128,6 +131,58 @@ local function comma(n)
         s = t;
         if k == 0 then return s; end
     end
+end
+
+-------------------------------------------------------------------------------- the bags
+local BAG_NAMES = { [0] = 'Inventory', [1] = 'Mog Safe', [2] = 'Storage', [4] = 'Mog Locker', [5] = 'Mog Satchel',
+    [6] = 'Mog Sack', [7] = 'Mog Case', [8] = 'Mog Wardrobe', [9] = 'Mog Safe 2' };
+for n = 2, 8 do BAG_NAMES[8 + n] = 'Mog Wardrobe ' .. n; end
+local BAG_ORDER = { 0, 1, 9, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16 };
+local BAG_NOTE = { [1] = 'in your Mog House', [9] = 'in your Mog House', [2] = 'Mog House, furnishings',
+    [4] = 'in your Mog House', [8] = 'equipment' };
+for n = 10, 16 do BAG_NOTE[n] = 'equipment'; end
+
+local function inventory()
+    local ok, inv = pcall(function() return AshitaCore:GetMemoryManager():GetInventory(); end);
+    return ok and inv or nil;
+end
+
+-- { size, used, items = { { slot, id, count, equipped } } } of a bag the character has, or nil
+local function readBag(bag)
+    local inv = inventory();
+    if inv == nil then return nil; end
+    local okM, max = pcall(inv.GetContainerCountMax, inv, bag);
+    max = okM and tonumber(max) or 0;
+    if max <= 0 then return nil; end
+    local out = { size = max, used = 0, items = {} };
+    for slot = 1, math.min(max, 80) do
+        local ok, it = pcall(inv.GetContainerItem, inv, bag, slot);
+        if ok and it ~= nil and (tonumber(it.Id) or 0) > 0 and it.Id ~= 65535 then
+            out.used = out.used + 1;
+            out.items[#out.items + 1] = { slot = slot, id = it.Id, count = tonumber(it.Count) or 1,
+                                          equipped = (tonumber(it.Flags) or 0) == 5 };
+        end
+    end
+    return out;
+end
+
+local function itemAt(bag, slot)
+    local inv = inventory();
+    if inv == nil then return nil; end
+    local ok, it = pcall(inv.GetContainerItem, inv, bag, slot);
+    if ok and it ~= nil and (tonumber(it.Id) or 0) > 0 then return it; end
+    return nil;
+end
+
+-- the client's item-move request (0x029), as moving an item in the game's own menu sends it:
+-- [quantity 4][from bag][to bag][from slot][to slot: 0x52 = the first free one]
+local function sendMove(fromBag, slot, toBag, qty)
+    if not S.isLocal then return false; end
+    local b = { 0x29, 0x06, 0, 0, qty % 256, math.floor(qty / 256) % 256, math.floor(qty / 65536) % 256, 0,
+                fromBag, toBag, slot, 0x52 };
+    local okM, pm = pcall(function() return AshitaCore:GetPacketManager(); end);
+    if not okM or pm == nil then return false; end
+    return pcall(pm.AddOutgoingPacket, pm, 0x29, b);
 end
 
 -------------------------------------------------------------------------------- the pending changes
@@ -232,6 +287,12 @@ local function onLine(payload)
             local list = {};
             for c in caps:gmatch('%d+') do list[#list + 1] = tonumber(c); end
             S.rules = { maxLevel = tonumber(maxLevel), caps = list, gilMax = tonumber(gilMax) };
+        end
+    elseif kind == 'move' then
+        local bag, id, list = rest:match('^(%d+)|(%d+)|(.*)$');
+        for slot, qty in (list or ''):gmatch('(%d+):(%d+)') do
+            S.moves[#S.moves + 1] = { bag = tonumber(bag), id = tonumber(id), slot = tonumber(slot), qty = tonumber(qty),
+                                      since = os.clock() };
         end
     elseif kind == 'done' or kind == 'error' then
         opAnswered(kind == 'done', rest);
@@ -472,6 +533,16 @@ local function filterItems(f, maxLevel)
     end
     filtered.key, filtered.list = key, list;
     return list;
+end
+
+-- an item's name: from the catalog once it is built, else straight from the game's item data
+local function itemName(id)
+    if catalog.byId[id] then return catalog.byId[id].name; end
+    local ok, name = pcall(function()
+        local it = AshitaCore:GetResourceManager():GetItemById(id);
+        return it and it.Name and it.Name[1];
+    end);
+    return ok and type(name) == 'string' and name ~= '' and name or ('item ' .. id);
 end
 
 local function itemDescription(id)
@@ -865,8 +936,9 @@ local function resultsPane(list, maxLevel)
             txt(why, C.muted);
         elseif button('Add##xifedit_add' .. it.id) then
             local q = it.rare and 1 or S.qty[1];
-            local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d', it.id, q),
-                         title = string.format('Give %d x %s -> Inventory', q, it.name) };
+            local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d %d', it.id, q, S.giveBag),
+                         title = string.format('Give %d x %s -> %s', q, it.name, BAG_NAMES[S.giveBag]) };
+            if S.giveBag ~= 0 then op.auto = { 'Through the inventory, then moved to the ' .. BAG_NAMES[S.giveBag] .. '.' }; end
             if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
             if it.ex then op.note = "Ex: it can't be traded away again."; end
             if q > it.stack then op.note = string.format('%d stacks of %d.', math.ceil(q / it.stack), it.stack); end
@@ -903,7 +975,7 @@ local function itemsTab()
     end);
 
     imgui.Spacing();
-    subheading('Give items -> Inventory');
+    subheading('Give items');
     local pct = buildCatalog();
     if pct < 100 then
         txt(string.format('Reading the item list... %d%%', pct), C.muted);
@@ -924,6 +996,28 @@ local function itemsTab()
     imgui.InputInt('##xifedit_qty', S.qty, 1, 12);
     imgui.PopItemWidth();
     if S.qty[1] < 1 then S.qty[1] = 1; end
+    local bagW = textW('Mog Wardrobe 8  (80 free)') + frameH() + 2 * PAD_X;
+    flow(textW('to') + GAP + bagW);
+    txt('to'); same();
+    imgui.PushItemWidth(bagW);
+    local function bagLabel(bag)
+        local b = readBag(bag);
+        return string.format('%s  (%d free)', BAG_NAMES[bag], b and (b.size - b.used) or 0);
+    end
+    if readBag(S.giveBag) == nil then S.giveBag = 0; end
+    if imgui.BeginCombo('##xifedit_bag', bagLabel(S.giveBag)) then
+        local ok, err = pcall(function()
+            for _, bag in ipairs(BAG_ORDER) do
+                if bag ~= 3 and readBag(bag) then
+                    local label = bagLabel(bag) .. (BAG_NOTE[bag] and ('  - ' .. BAG_NOTE[bag]) or '');
+                    if imgui.Selectable(label .. '##xifedit_bag' .. bag, S.giveBag == bag) then S.giveBag = bag; end
+                end
+            end
+        end);
+        imgui.EndCombo();
+        if not ok then error(err, 0); end
+    end
+    imgui.PopItemWidth();
 
     flowStart();
     local comboW = textW('WAR') + frameH() + 2 * PAD_X + 10;
@@ -982,7 +1076,44 @@ local function itemsTab()
     region('##xifedit_results', 0, h, true, function() resultsPane(list, r.maxLevel); end);
 end
 
-local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab } };
+local function bagsTab()
+    heading('Bags');
+    wrapped('What the game on this PC shows in each of your bags. Remove takes an item away for good (equipped items ' ..
+        'have to come off first). The Mog Safe, Storage and Mog Locker change only in your Mog House.', C.muted);
+    for _, bag in ipairs(BAG_ORDER) do
+        local b = readBag(bag);
+        if b then
+            local open = S.openBags[bag];
+            imgui.Spacing();
+            if imgui.Selectable(string.format('%s %s  %d/%d##xifedit_bagh%d', open and 'v' or '>', BAG_NAMES[bag],
+                    b.used, b.size, bag), false) then
+                S.openBags[bag] = not open;
+            end
+            if open then
+                if #b.items == 0 then txt('   empty', C.muted); end
+                for _, it in ipairs(b.items) do
+                    local x0, w = cursorX(), avail();
+                    local name = itemName(it.id);
+                    local key = 'rm:' .. bag .. ':' .. it.slot;
+                    local pend = queued(key);
+                    txt('   ' .. name .. (it.count > 1 and (' x ' .. it.count) or ''));
+                    if it.equipped then same(); tag('equipped', 'main'); end
+                    if pend then same(); tag('to remove', 'pend'); end
+                    if not it.equipped and not pend then
+                        atRight(x0, w, buttonW('Remove'));
+                        if button('Remove##xifedit_rm' .. bag .. '_' .. it.slot, 'danger') then
+                            enqueue({ key = key, action = string.format('remove %d %d %d', bag, it.slot, it.id),
+                                      title = string.format('Remove %s%s from the %s', name,
+                                          it.count > 1 and (' x ' .. it.count) or '', BAG_NAMES[bag]) });
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }, { 'bags', 'Bags', bagsTab } };
 
 -------------------------------------------------------------------------------- the window
 local function header()
@@ -1141,6 +1272,38 @@ ashita.events.register('d3d_present', 'xifedit_present', function ()
     if S.typedFallback and os.clock() >= S.typedFallback and S.isLocal then
         S.typedFallback = nil;
         pcall(function() AshitaCore:GetChatManager():QueueCommand(1, '/say !xifedit ' .. (S.lastAction or 'hello')); end);
+    end
+    -- items on their way to a bag: moved as soon as the game shows them in the inventory, then checked
+    for i = #S.moves, 1, -1 do
+        local m = S.moves[i];
+        local it = itemAt(0, m.slot);
+        local here = it ~= nil and it.Id == m.id;
+        local now = os.clock();
+        local done, failed = false, nil;
+        if m.sentAt == nil then
+            if here then
+                sendMove(0, m.slot, m.bag, tonumber(it.Count) or m.qty);
+                m.sentAt = now;
+            elseif now - m.since > 6 then
+                failed = 'never showed up in the inventory';
+            end
+        elseif not here then
+            done = true;
+        elseif now - m.sentAt > 5 then
+            failed = 'stayed in your inventory: the game would not move it there';
+        end
+        if done or failed then
+            local name = itemName(m.id);
+            S.applied = S.applied or {};
+            if done then
+                S.applied[#S.applied + 1] = { ok = true, text = string.format('%d x %s moved to the %s.', m.qty, name,
+                    BAG_NAMES[m.bag] or 'bag') };
+            else
+                S.applied[#S.applied + 1] = { ok = false, text = string.format('%d x %s %s (%s).', m.qty, name, failed,
+                    BAG_NAMES[m.bag] or 'bag') };
+            end
+            table.remove(S.moves, i);
+        end
     end
     -- a question that never got an answer frees the window after a while
     if S.busy and S.sentAt and os.clock() - S.sentAt > 12 then

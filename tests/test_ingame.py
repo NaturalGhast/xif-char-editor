@@ -101,8 +101,28 @@ class ServerModuleTests(unittest.TestCase):
                     self.free = self.free - 1
                     self.bag[t.id] = (self.bag[t.id] or 0) + t.quantity
                     self.stacks = (self.stacks or 0) + 1
-                    return true
+                    local slot = 80 - self.free
+                    return { getSlotID = function() return slot end }
                 end
+                p.sizes, p.bagFree, p.mog = { [0] = 30, [1] = 80, [5] = 80, [8] = 80 }, { [1] = 80, [5] = 1, [8] = 80 }, false
+                function p:getContainerSize(bag) return self.sizes[bag] or 0 end
+                local plainFree = p.getFreeSlotsCount
+                function p:getFreeSlotsCount(bag) if bag and bag ~= 0 then return self.bagFree[bag] end return self.free end
+                function p:inMogHouse() return self.mog end
+                p.stored = {}                                   -- [bag .. ':' .. slot] = { id, qty }
+                function p:getStorageItem(bag, slot)
+                    local s = self.stored[bag .. ':' .. slot]
+                    if not s then return nil end
+                    return { getID = function() return s.id end, getQuantity = function() return s.qty end }
+                end
+                function p:getEquippedItem(slot)
+                    if self.equipped and slot == 4 then
+                        local e = self.equipped
+                        return { getLocationID = function() return e[1] end, getSlotID = function() return e[2] end }
+                    end
+                    return nil
+                end
+                function p:delItem(id, qty, bag) self.deleted = { id, qty, bag } return true end
                 return p
             end
             GetItemByID = function(id) return { getReqLvl = function() return id == 12345 and 99 or 0 end } end
@@ -238,6 +258,37 @@ class ServerModuleTests(unittest.TestCase):
             self.assertTrue(said[0].startswith("xifedit:error|") and why in said[0], (cmd, said[0]))
         self.assertEqual(p.free, 30)
 
+    def test_give_to_another_bag(self):
+        p = self.player()
+        said = self.run_cmd("give 4096 12 5", player=p)                 # a stack for the Mog Satchel
+        self.assertEqual(said[0], "xifedit:move|5|4096|51:12")            # the add-on moves inventory slot 51
+        self.assertEqual(said[1], "xifedit:done|12 x fire crystal put in the inventory, on its way to the Mog Satchel.")
+        said = self.run_cmd("give 4096 24 5", player=p)                 # two stacks, one free slot in the satchel
+        self.assertEqual(said[0], "xifedit:error|Not enough room in the Mog Satchel: 2 slots needed, 1 free.")
+
+    def test_bag_rules(self):
+        p = self.player()
+        for cmd, why in (("give 4096 1 6", "You have no Mog Sack"), ("give 4096 1 1", "only be reached in your Mog House"),
+                         ("give 4096 1 8", "holds only equipment"), ("give 4096 1 3", "Pick one of your bags"),
+                         ("give 4096 1 99", "Pick one of your bags")):
+            said = self.run_cmd(cmd, player=p)
+            self.assertTrue(said[0].startswith("xifedit:error|") and why in said[0], (cmd, said[0]))
+        p.mog = True                                                     # in the Mog House: the safe is fine
+        self.assertTrue(self.run_cmd("give 4096 1 1", player=p)[0].startswith("xifedit:move|1|4096|"))
+        self.assertTrue(self.run_cmd("give 12345 1 8", player=p)[0].startswith("xifedit:error|big helm is level 99"))
+
+    def test_remove_from_a_bag(self):
+        p = self.player()
+        p.stored["5:3"] = self.lua.table_from({"id": 4112, "qty": 7})
+        self.assertTrue(self.run_cmd("remove 5 3 4096", player=p)[0].startswith("xifedit:error|That item is no longer"))
+        said = self.run_cmd("remove 5 3 4112", player=p)
+        self.assertEqual(said[0], "xifedit:done|7 x potion removed from the Mog Satchel.")
+        self.assertEqual(list(p.deleted.values()), [4112, 7, 5])
+        p.deleted = None
+        p.equipped = self.lua.table_from({1: 5, 2: 3})
+        self.assertIn("equipped: take it off first", self.run_cmd("remove 5 3 4112", player=p)[0])
+        self.assertIsNone(p.deleted)
+
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
         said = self.run_cmd("give 4096 1")
@@ -348,6 +399,18 @@ class AddonTests(unittest.TestCase):
                             [4112] = { Name = { 'Potion' }, StackSize = 12, Flags = 0 },
                             [9091] = { Name = { 'Rare Rod' }, StackSize = 1, Flags = 0xC000 } }
             AshitaCore.GetResourceManager = function() return { GetItemById = function(self, id) return items[id] end } end
+            bags = { [0] = { max = 81, items = {} }, [5] = { max = 81, items = { [2] = { Id = 4112, Count = 3, Flags = 0 } } } }
+            AshitaCore.GetMemoryManager = function() return { GetInventory = function() return {
+                GetContainerCountMax = function(self, bag) return bags[bag] and bags[bag].max or 0 end,
+                GetContainerItem = function(self, bag, slot) return bags[bag] and bags[bag].items[slot] or { Id = 0 } end,
+            } end } end
+            moved = {}
+            local pm = AshitaCore.GetPacketManager()
+            local add = pm.AddOutgoingPacket
+            AshitaCore.GetPacketManager = function() return { AddOutgoingPacket = function(self, id, bytes)
+                if id == 0x29 then moved[#moved + 1] = table.concat(bytes, ',') return end
+                return add(self, id, bytes)
+            end } end
             click, typed, drawn = {}, {}, {}
             if ASHITA_DIR then AshitaCore.GetInstallPath = function() return ASHITA_DIR end end
             setmetatable(package.loaded['imgui'], { __index = function(t, k)
@@ -387,7 +450,7 @@ class AddonTests(unittest.TestCase):
         lua.execute("frame()")
         self.assertIn("1. Give 12 x Fire Crystal -> Inventory", list(lua.globals().drawn.values()))
         lua.execute("frame({ 'Apply' })")
-        self.assertEqual(self.sent(lua)[-1], "!xifedit give 4096 12")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit give 4096 12 0")
         lua.execute("hear({ 'done|12 x fire crystal put in the inventory.' }); state(); frame()")
         drawn = list(lua.globals().drawn.values())
         self.assertIn("12 x fire crystal put in the inventory.", drawn)
@@ -440,11 +503,33 @@ class AddonTests(unittest.TestCase):
             import shutil
             shutil.rmtree(root)
 
+    def test_give_to_a_bag_then_move_it_there(self):
+        lua = self.window()
+        lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'fire'; for i = 1, 20 do frame() end")
+        lua.execute("frame({ 'Mog Satchel' }); frame({ 'Add##xifedit_add4096' }); frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit give 4096 1 5")
+        # the server put it in inventory slot 7: once the game shows it there, the add-on moves it
+        lua.execute("hear({ 'move|5|4096|7:1', 'done|1 x fire crystal put in the inventory, on its way to the Mog Satchel.' }); state()")
+        lua.execute("frame()")
+        self.assertEqual(list(lua.globals().moved.values()), [])           # not there yet
+        lua.execute("bags[0].items[7] = { Id = 4096, Count = 1, Flags = 0 }; frame()")
+        self.assertEqual(list(lua.globals().moved.values()), ["41,6,0,0,1,0,0,0,0,5,7,82"])
+        lua.execute("bags[0].items[7] = nil; frame(); frame()")
+        self.assertIn("1 x Fire Crystal moved to the Mog Satchel.", list(lua.globals().drawn.values()))
+
+    def test_bags_tab_lists_and_removes(self):
+        lua = self.window()
+        lua.execute("frame({ 'Bags' }); frame({ '> Mog Satchel' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("   Potion x 3", drawn)
+        lua.execute("frame({ 'Remove##xifedit_rm5_2' }); frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit remove 5 2 4112")
+
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()
         lua.execute("frame({ 'Items & Gil' }); typed['##xifedit_find'] = 'rod'; typed['##xifedit_qty'] = 5")
         lua.execute("for i = 1, 20 do frame() end; frame({ 'Add##xifedit_add9091' }); frame({ 'Apply' })")
-        self.assertEqual(self.sent(lua)[-1], "!xifedit give 9091 1")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit give 9091 1 0")
 
     def test_a_window_error_does_not_unload_the_addon(self):
         lua = self.window()

@@ -277,10 +277,63 @@ end
 
 local edits = {}
 
--- "give <id> <quantity>": into the inventory, a stack at a time. As the desktop editor: no gil or other currency
--- (gil has its own box), no linkshells (made in the game), no gear above the world's level cap, one of a Rare item.
-function edits.give(player, id, qty)
-    id, qty = tonumber(id), tonumber(qty or 1)
+-- The bags (xi.inv). The server's Lua can only add an item to the inventory: for another bag the add-on then moves it
+-- there the way the game's own menu does (the client's item-move request), so the game's rules for that bag apply.
+local BAGS = {
+    [0] = { name = 'inventory' }, [1] = { name = 'Mog Safe', home = true },
+    [2] = { name = 'Storage', home = true, furniture = true }, [4] = { name = 'Mog Locker', home = true },
+    [5] = { name = 'Mog Satchel' }, [6] = { name = 'Mog Sack' }, [7] = { name = 'Mog Case' },
+    [8] = { name = 'Mog Wardrobe', gear = true }, [9] = { name = 'Mog Safe 2', home = true },
+}
+for n = 2, 8 do
+    BAGS[8 + n] = { name = 'Mog Wardrobe ' .. n, gear = true }
+end
+
+local function bagSize(player, bag)
+    local ok, size = pcall(function() return player:getContainerSize(bag) end)
+    return ok and tonumber(size) or 0
+end
+
+local function bagFree(player, bag)
+    local ok, free = pcall(function() return player:getFreeSlotsCount(bag) end)
+    return ok and tonumber(free) or nil
+end
+
+local function inMogHouse(player)
+    local ok, inside = pcall(function() return player:inMogHouse() end)
+    return ok and inside == true
+end
+
+-- why an item can't go into a bag (nil = it can)
+local function bagRefusal(player, bag, item)
+    local b = BAGS[bag]
+    if b == nil then
+        return 'Pick one of your bags.'
+    end
+
+    if bag ~= 0 and bagSize(player, bag) <= 0 then
+        return 'You have no ' .. b.name .. ' (it is not open for this character).'
+    end
+
+    if b.home and not inMogHouse(player) then
+        return 'The ' .. b.name .. ' can only be reached in your Mog House.'
+    end
+
+    if b.gear and item and item.type ~= '@WEAPON_TYPE' and item.type ~= '@EQUIPMENT_TYPE' then
+        return 'The ' .. b.name .. ' holds only equipment.'
+    end
+
+    if b.furniture and item and item.type ~= '@FURNISHING_TYPE' and item.type ~= '@FLOWERPOT_TYPE' then
+        return 'The ' .. b.name .. ' holds only furnishings.'
+    end
+
+    return nil
+end
+
+-- "give <id> <quantity> [bag]": a stack at a time. As the desktop editor: no gil or other currency (gil has its own
+-- box), no linkshells (made in the game), no gear above the world's level cap, one of a Rare item.
+function edits.give(player, id, qty, bag)
+    id, qty, bag = tonumber(id), tonumber(qty or 1), tonumber(bag or 0)
     if id == nil or id ~= math.floor(id) or id < 1 or id > 65535 then
         return nil, 'Pick an item first.'
     end
@@ -318,18 +371,39 @@ function edits.give(player, id, qty)
             (player:hasItem(id) and ', and you already have one.' or '.')
     end
 
+    local why = bagRefusal(player, bag, item)
+    if why then
+        return nil, why
+    end
+
     local stack = math.max(1, item.stack or 1)
     local stacks, free = math.ceil(qty / stack), player:getFreeSlotsCount()
     if stacks > free then
-        return nil, string.format('Not enough room in the inventory: %d %s needed, %d free.', stacks,
-            stacks == 1 and 'slot' or 'slots', free)
+        return nil, string.format('Not enough room in the inventory: %d %s needed, %d free.%s', stacks,
+            stacks == 1 and 'slot' or 'slots', free, bag ~= 0 and ' (Items pass through it on the way to a bag.)' or '')
     end
 
-    local given, left = 0, qty
+    if bag ~= 0 then
+        local bagRoom = bagFree(player, bag)
+        if bagRoom and stacks > bagRoom then
+            return nil, string.format('Not enough room in the %s: %d %s needed, %d free.', BAGS[bag].name, stacks,
+                stacks == 1 and 'slot' or 'slots', bagRoom)
+        end
+    end
+
+    local given, left, slots = 0, qty, {}
     while left > 0 do
         local put = math.min(stack, left)
-        if not player:addItem({ id = id, quantity = put }) then
+        local added = player:addItem({ id = id, quantity = put })
+        if not added then
             break
+        end
+
+        if bag ~= 0 then
+            local ok, slot = pcall(function() return added:getSlotID() end)
+            if ok and tonumber(slot) then
+                slots[#slots + 1] = slot .. ':' .. put
+            end
         end
 
         given, left = given + put, left - put
@@ -339,7 +413,12 @@ function edits.give(player, id, qty)
         return nil, 'The server would not add ' .. name .. ' to the inventory.'
     end
 
+    local extra = nil
     local said = string.format('%d x %s put in the inventory.', given, name)
+    if bag ~= 0 then
+        said = string.format('%d x %s put in the inventory, on its way to the %s.', given, name, BAGS[bag].name)
+        extra = { 'move|' .. bag .. '|' .. id .. '|' .. table.concat(slots, ',') }
+    end
     if given < qty then
         said = said .. ' The server stopped at ' .. given .. ' of ' .. qty .. '.'
     end
@@ -348,7 +427,48 @@ function edits.give(player, id, qty)
         said = said .. " It is Ex: it can't be traded away again."
     end
 
-    return said
+    return said, nil, extra
+end
+
+-- "remove <bag> <slot> <id>": the item in that slot of that bag, if it is still the one the window showed
+function edits.remove(player, bag, slot, id)
+    bag, slot, id = tonumber(bag), tonumber(slot), tonumber(id)
+    if bag == nil or BAGS[bag] == nil or slot == nil or id == nil then
+        return nil, 'Pick an item in one of your bags.'
+    end
+
+    local item = nil
+    for _, args in ipairs({ { bag, slot, 0 }, { bag, slot } }) do
+        local ok, found = pcall(function() return player:getStorageItem((table.unpack or unpack)(args)) end)
+        if ok and found then
+            item = found
+            break
+        end
+    end
+
+    local okId, itemId = pcall(function() return item and item:getID() end)
+    if not okId or itemId ~= id then
+        return nil, 'That item is no longer in that slot (it moved). Refresh and try again.'
+    end
+
+    for equipSlot = 0, 15 do
+        local okE, same = pcall(function()
+            local e = player:getEquippedItem(equipSlot)
+            return e ~= nil and e:getLocationID() == bag and e:getSlotID() == slot
+        end)
+        if okE and same then
+            return nil, 'It is equipped: take it off first.'
+        end
+    end
+
+    local qty = item:getQuantity()
+    local items = loadItems()
+    local name = items and items[id] and items[id].name or ('item ' .. id)
+    if not player:delItem(id, qty, bag) then
+        return nil, 'The server would not remove ' .. name .. '.'
+    end
+
+    return string.format('%d x %s removed from the %s.', qty, name, BAGS[bag].name)
 end
 
 
@@ -460,11 +580,11 @@ function edits.cap(player, cap)
 end
 
 local command = {}
-command.cmdprops = { permission = 0, parameters = 'sss' } -- every player, on their own character only
+command.cmdprops = { permission = 0, parameters = 'ssssssss' } -- every player, on their own character only
 
-command.onTrigger = function(player, a, b, c)
+command.onTrigger = function(player, ...)
     local words = {}
-    for _, part in ipairs({ a, b, c }) do
+    for _, part in ipairs({ ... }) do
         for w in tostring(part or ''):gmatch('%S+') do
             words[#words + 1] = w
         end
@@ -482,11 +602,15 @@ command.onTrigger = function(player, a, b, c)
     elseif action == 'state' then
         sendState(player)
     elseif edits[action] then
-        local ok, did, err = pcall(edits[action], player, words[2], words[3])
+        local ok, did, err, extra = pcall(edits[action], player, (table.unpack or unpack)(words, 2))
         if not ok then
             line(player, 'error|Something went wrong on the server; nothing more was changed.')
             print('[xifedit] ' .. tostring(did))
         elseif did then
+            for _, more in ipairs(extra or {}) do
+                line(player, more)          -- for the add-on (a "move" for items on their way to a bag), before done
+            end
+
             line(player, 'done|' .. did)
         else
             line(player, 'error|' .. err)
