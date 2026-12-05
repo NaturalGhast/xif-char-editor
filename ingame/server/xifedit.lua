@@ -1,5 +1,5 @@
 -----------------------------------
--- XI Forever Character Editor, in-game (server half), by NaturalGhast. Phase 0: hello and a read-only look.
+-- XI Forever Character Editor, in-game (server half), by NaturalGhast. Phase 1: gil, the current job's level and the level cap.
 --
 -- The add-on (ingame/addon/xifedit) sends "!xifedit <action>" over the add-on channel (or as a typed line) and reads
 -- the "xifedit:" lines this module answers with; it keeps them out of the chat log.
@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.2'
+local VERSION = '0.3'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -84,6 +84,72 @@ local function refusal(player, load)
     return nil
 end
 
+-- ---------------------------------------------------------------------------------------------- the world's rules
+local GIL_MAX = 999999999
+local GENKAI_STEPS = { 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 99 }
+-- Limit Break quests (quest log, quest name) per cap; Blue Mage, Corsair and Puppetmaster break the 70 cap with one of
+-- their own (scripts/quests/jeuno/LB*.lua and the jobs' quests)
+local LIMIT_BREAK = {
+    [55] = { 3, 'IN_DEFIANT_CHALLENGE' },  [60] = { 3, 'ATOP_THE_HIGHEST_MOUNTAINS' },
+    [65] = { 3, 'WHENCE_BLOWS_THE_WIND' }, [70] = { 3, 'RIDING_ON_THE_CLOUDS' }, [75] = { 3, 'SHATTERING_STARS' },
+    [80] = { 3, 'NEW_WORLDS_AWAIT' },      [85] = { 3, 'EXPANDING_HORIZONS' },   [90] = { 3, 'BEYOND_THE_STARS' },
+    [95] = { 3, 'DORMANT_POWERS_DISLODGED' }, [99] = { 3, 'BEYOND_INFINITY' },
+}
+local LIMIT_BREAK_75_JOB = { [16] = { 6, 'THE_BEAST_WITHIN' }, [17] = { 6, 'BREAKING_THE_BONDS_OF_FATE' },
+                             [18] = { 1, 'ACHIEVING_TRUE_POWER' } }
+local QUEST_LOG_NAME = { [1] = 'bastok', [3] = 'jeuno', [6] = 'ahtUrhgan' }
+
+local function setting(name, default)
+    local main = xi.settings and xi.settings.main
+    local v = main and tonumber(main[name])
+    return v or default
+end
+
+local function maxLevel()
+    return math.min(99, setting('MAX_LEVEL', 75))
+end
+
+local function capSteps()
+    local first, last, steps = setting('INITIAL_LEVEL_CAP', 50), maxLevel(), {}
+    for _, step in ipairs(GENKAI_STEPS) do
+        if step >= first and step <= last then
+            steps[#steps + 1] = step
+        end
+    end
+
+    if #steps == 0 then
+        steps[1] = last
+    end
+
+    return steps
+end
+
+local function comma(n)
+    local s = tostring(n)
+    while true do
+        local t, k = s:gsub('^(%d+)(%d%d%d)', '%1,%2')
+        s = t
+        if k == 0 then
+            return s
+        end
+    end
+end
+
+local function questId(entry)
+    local ids = xi.quest and xi.quest.id and xi.quest.id[QUEST_LOG_NAME[entry[1]]]
+    return ids and ids[entry[2]]
+end
+
+local function highestJobLevel(player)
+    local top = 0
+    for id = 1, #JOBS do
+        top = math.max(top, player:getJobLevel(id) or 0)
+    end
+
+    return top
+end
+
+-- ---------------------------------------------------------------------------------------------- the state
 local function sendState(player)
     line(player, string.format('char|%s|%s|%d|%s|%d|%d|%d', player:getName(),
         JOBS[player:getMainJob()] or '?', player:getMainLvl(), JOBS[player:getSubJob()] or '-', player:getSubLvl(),
@@ -97,14 +163,180 @@ local function sendState(player)
     end
 
     line(player, 'jobs|' .. table.concat(parts, ','))
+    line(player, 'rules|' .. maxLevel() .. '|' .. table.concat(capSteps(), ',') .. '|' .. GIL_MAX)
     line(player, 'end|state')
 end
 
-local command = {}
-command.cmdprops = { permission = 0, parameters = 's' } -- every player, on their own character only
+-- ---------------------------------------------------------------------------------------------- the edits
+-- Each returns what it did (a sentence for the window), or nil and why not. Like the desktop editor, they keep the
+-- character one the game itself could have made: a cap above 50 comes with its Limit Break quests done, and a level
+-- above the cap raises the cap with it.
+local function levelsAreSynced(player)
+    local fx = xi.effect or {}
+    return (fx.LEVEL_SYNC and player:hasStatusEffect(fx.LEVEL_SYNC))
+        or (fx.LEVEL_RESTRICTION and player:hasStatusEffect(fx.LEVEL_RESTRICTION))
+end
 
-command.onTrigger = function(player, action)
-    action = string.lower(tostring(action or 'hello'))
+local function raiseCap(player, target)
+    local job, flagged = player:getMainJob(), {}
+    for _, step in ipairs(capSteps()) do
+        if step > player:getLevelCap() and step <= target then
+            local entry = (step == 75 and LIMIT_BREAK_75_JOB[job]) or LIMIT_BREAK[step]
+            local id = entry and questId(entry)
+            if id then
+                player:completeQuest(entry[1], id)
+                flagged[#flagged + 1] = entry[2]
+            end
+        end
+    end
+
+    player:setLevelCap(target)
+    return #flagged > 0 and (' (Limit Break quests done: ' .. #flagged .. ')') or ''
+end
+
+local function lowerCap(player, target)
+    for _, step in ipairs(capSteps()) do
+        if step > target and step <= player:getLevelCap() then
+            local entries = { LIMIT_BREAK[step] }
+            if step == 75 then
+                for _, e in pairs(LIMIT_BREAK_75_JOB) do
+                    entries[#entries + 1] = e
+                end
+            end
+
+            for _, entry in ipairs(entries) do
+                local id = questId(entry)
+                if id and player:hasCompletedQuest(entry[1], id) then
+                    player:delQuest(entry[1], id)
+                end
+            end
+        end
+    end
+
+    player:setLevelCap(target)
+end
+
+local edits = {}
+
+function edits.gil(player, amount)
+    amount = tonumber(amount)
+    if amount == nil or amount ~= math.floor(amount) or amount < 0 or amount > GIL_MAX then
+        return nil, 'Gil goes from 0 to ' .. comma(GIL_MAX) .. '.'
+    end
+
+    local old = player:getGil()
+    if amount == old then
+        return 'Gil is already ' .. comma(amount) .. '.'
+    end
+
+    player:setGil(amount)
+    return 'Gil ' .. comma(old) .. ' -> ' .. comma(amount) .. '.'
+end
+
+function edits.level(player, level)
+    level = tonumber(level)
+    local top = maxLevel()
+    if level == nil or level ~= math.floor(level) or level < 1 or level > top then
+        return nil, 'Levels go from 1 to ' .. top .. ' in this world.'
+    end
+
+    if levelsAreSynced(player) then
+        return nil, 'Not while your level is synced or restricted.'
+    end
+
+    if player:isEngaged() then
+        return nil, 'Not in the middle of a fight.'
+    end
+
+    local job, old = JOBS[player:getMainJob()] or '?', player:getMainLvl()
+    if level == old then
+        return job .. ' is already level ' .. level .. '.'
+    end
+
+    local note = ''
+    if level > player:getLevelCap() then
+        local cap = top
+        for _, step in ipairs(capSteps()) do
+            if step >= level then
+                cap = step
+                break
+            end
+        end
+
+        local from = player:getLevelCap()
+        note = ' Level cap ' .. from .. ' -> ' .. cap .. raiseCap(player, cap) .. '.'
+    end
+
+    player:setLevel(level)
+    return job .. ' level ' .. old .. ' -> ' .. level .. ' (experience in the level reset to 0).' .. note
+end
+
+function edits.cap(player, cap)
+    cap = tonumber(cap)
+    local steps, ok = capSteps(), false
+    for _, step in ipairs(steps) do
+        ok = ok or step == cap
+    end
+
+    if not ok then
+        return nil, 'The level cap can be ' .. table.concat(steps, ', ') .. ' in this world.'
+    end
+
+    local old = player:getLevelCap()
+    if cap == old then
+        return 'The level cap is already ' .. cap .. '.'
+    end
+
+    if cap > old then
+        local prev = steps[1]
+        for _, step in ipairs(steps) do
+            if step < cap then
+                prev = step
+            end
+        end
+
+        if highestJobLevel(player) < prev then
+            return nil, 'Breaking the limit to ' .. cap .. ' needs a job at level ' .. prev .. ' first (each Limit ' ..
+                'Break quest is done at the old cap). Raise this job\'s level instead: the cap follows it.'
+        end
+
+        return 'Level cap ' .. old .. ' -> ' .. cap .. raiseCap(player, cap) .. '.'
+    end
+
+    -- lower: only the current job's level can change here, so every other job must already fit under the new cap
+    for id, abbr in ipairs(JOBS) do
+        if id ~= player:getMainJob() and (player:getJobLevel(id) or 0) > cap then
+            return nil, abbr .. ' is level ' .. player:getJobLevel(id) .. ', above ' .. cap .. '. Only the job you ' ..
+                'are on can be changed here: lower it in the desktop editor, or change to it and lower it first.'
+        end
+    end
+
+    local note = ''
+    if player:getMainLvl() > cap then
+        if levelsAreSynced(player) or player:isEngaged() then
+            return nil, 'Not while your level is synced or restricted, or in a fight.'
+        end
+
+        note = ' ' .. (JOBS[player:getMainJob()] or '?') .. ' lowered ' .. player:getMainLvl() .. ' -> ' .. cap .. '.'
+        player:setLevel(cap)
+    end
+
+    lowerCap(player, cap)
+    return 'Level cap ' .. old .. ' -> ' .. cap .. '.' .. note
+end
+
+local command = {}
+command.cmdprops = { permission = 0, parameters = 'sss' } -- every player, on their own character only
+
+command.onTrigger = function(player, a, b, c)
+    local words = {}
+    for _, part in ipairs({ a, b, c }) do
+        for w in tostring(part or ''):gmatch('%S+') do
+            words[#words + 1] = w
+        end
+    end
+
+    local action = string.lower(words[1] or 'hello')
     local code, why = refusal(player)
     if code then
         line(player, 'refused|' .. code .. '|' .. why)
@@ -114,6 +346,18 @@ command.onTrigger = function(player, action)
     if action == 'hello' then
         line(player, 'hello|' .. VERSION .. '|private')
     elseif action == 'state' then
+        sendState(player)
+    elseif edits[action] then
+        local ok, did, err = pcall(edits[action], player, words[2])
+        if not ok then
+            line(player, 'error|Something went wrong on the server; nothing more was changed.')
+            print('[xifedit] ' .. tostring(did))
+        elseif did then
+            line(player, 'done|' .. did)
+        else
+            line(player, 'error|' .. err)
+        end
+
         sendState(player)
     else
         line(player, 'unknown|' .. action)
@@ -126,5 +370,6 @@ xi.module.registerCommand('xifedit', command)
 m.refusal = refusal
 m.worldIsPrivate = worldIsPrivate
 m.command = command
+m.edits = edits
 
 return m

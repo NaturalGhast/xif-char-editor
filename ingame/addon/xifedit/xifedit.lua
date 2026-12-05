@@ -1,5 +1,5 @@
 --[[
-XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 0: hello and a read-only look.
+XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 1: gil, the current job's level and the level cap.
 
 ONLY FOR YOUR OWN XI: FOREVER OFFLINE WORLD, PLAYED ON THIS PC. The add-on reads the address the game was started
 for (xiloader's --server) and does nothing at all, not even a hello to the server, unless it is this PC
@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.1';
+addon.version = '0.2';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -33,6 +33,11 @@ local S = {
     refused = nil,        -- the server's refusal text
     char = nil,           -- { name, main, mlvl, sub, slvl, gil, cap }
     jobs = {},            -- { { abbr, level }, ... }
+    rules = nil,          -- { maxLevel, caps = { 50, 55, ... }, gilMax }
+    result = nil,         -- the answer to the last edit: { ok = bool, text = '...' }
+    edit = { gil = { 0 }, level = { 1 } },
+    confirm = nil,        -- an edit waiting for "Yes": { action = 'gil 5000', text = 'Set gil to 5,000?' }
+    busy = false,         -- a question is out
     sentAt = nil,         -- when the last question went out (its answer lines are hidden from the chat log)
     typedFallback = nil,  -- when to type the question instead, if the add-on channel gave no answer
 };
@@ -104,6 +109,7 @@ local function ask(action)
         S.typedFallback = os.clock();
     end
     S.status = 'Asking the server...';
+    S.busy = true;
 end
 
 local function onLine(payload)
@@ -117,19 +123,29 @@ local function onLine(payload)
     elseif kind == 'refused' then
         local _, why = rest:match('^([^|]*)|(.*)$');
         S.refused, S.server, S.char = why or rest, nil, nil;
-        S.status = 'The server refused.';
+        S.status, S.busy = 'The server refused.', false;
     elseif kind == 'char' then
         local name, main, mlvl, sub, slvl, gil, cap = rest:match('^([^|]+)|([^|]+)|(%d+)|([^|]+)|(%d+)|(%d+)|(%d+)$');
         if name then
             S.char = { name = name, main = main, mlvl = tonumber(mlvl), sub = sub, slvl = tonumber(slvl), gil = tonumber(gil), cap = tonumber(cap) };
+            S.edit.gil[1], S.edit.level[1] = S.char.gil, S.char.mlvl;   -- the boxes start from what the server has
         end
     elseif kind == 'jobs' then
         S.jobs = {};
         for abbr, level in rest:gmatch('(%u+)=(%d+)') do S.jobs[#S.jobs + 1] = { abbr, tonumber(level) }; end
+    elseif kind == 'rules' then
+        local maxLevel, caps, gilMax = rest:match('^(%d+)|([%d,]+)|(%d+)$');
+        if maxLevel then
+            local list = {};
+            for c in caps:gmatch('%d+') do list[#list + 1] = tonumber(c); end
+            S.rules = { maxLevel = tonumber(maxLevel), caps = list, gilMax = tonumber(gilMax) };
+        end
+    elseif kind == 'done' or kind == 'error' then
+        S.result = { ok = kind == 'done', text = rest };
     elseif kind == 'end' then
-        S.status = 'Up to date.';
+        S.status, S.busy = 'Up to date.', false;
     elseif kind == 'unknown' then
-        S.status = 'The server module is older than this add-on.';
+        S.status, S.busy = 'The server module is older than this add-on: copy the new one into the world and PLAY again.', false;
     end
 end
 
@@ -141,6 +157,66 @@ local function comma(n)
         s = t;
         if k == 0 then return s; end
     end
+end
+
+-- the edits: each asks "Yes / No" first, then goes to the server, which checks it again and answers done or error
+local function propose(action, text)
+    S.confirm = { action = action, text = text };
+end
+
+local function drawEdits()
+    local c, r = S.char, S.rules;
+    if r == nil then return; end
+    imgui.Separator();
+    if S.confirm then
+        imgui.PushTextWrapPos(420);
+        imgui.TextColored({ 1.0, 0.85, 0.4, 1.0 }, S.confirm.text);
+        imgui.PopTextWrapPos();
+        if imgui.Button('Yes##xifedit_yes') and (not S.busy or os.clock() - (S.sentAt or 0) > 8) then
+            S.result = nil;
+            ask(S.confirm.action);
+            S.confirm = nil;
+        end
+        imgui.SameLine();
+        if imgui.Button('No##xifedit_no') then S.confirm = nil; end
+        return;
+    end
+
+    imgui.PushItemWidth(140);
+    imgui.InputInt('##xifedit_gil', S.edit.gil, 1000, 100000);
+    imgui.PopItemWidth();
+    imgui.SameLine();
+    if imgui.Button('Set gil') then
+        local g = math.max(0, math.min(r.gilMax, S.edit.gil[1]));
+        S.edit.gil[1] = g;
+        if g ~= c.gil then propose('gil ' .. g, string.format('Set gil %s -> %s?', comma(c.gil), comma(g))); end
+    end
+
+    imgui.PushItemWidth(140);
+    imgui.InputInt('##xifedit_level', S.edit.level, 1, 5);
+    imgui.PopItemWidth();
+    imgui.SameLine();
+    if imgui.Button('Set ' .. c.main .. ' level') then
+        local l = math.max(1, math.min(r.maxLevel, S.edit.level[1]));
+        S.edit.level[1] = l;
+        if l ~= c.mlvl then
+            local more = '';
+            if l > c.cap then more = ' The level cap rises with it, and its Limit Break quests count as done.'; end
+            propose('level ' .. l, string.format('Set %s level %d -> %d? Experience in the level resets to 0.%s',
+                c.main, c.mlvl, l, more));
+        end
+    end
+
+    imgui.Text('Level cap');
+    for _, cap in ipairs(r.caps) do
+        imgui.SameLine();
+        if imgui.RadioButton(tostring(cap) .. '##xifedit_cap' .. cap, c.cap == cap) and cap ~= c.cap then
+            local more = cap > c.cap and ' Its Limit Break quests count as done.'
+                or ' Limit Break quests above it are taken back' .. (c.mlvl > cap and (', and ' .. c.main .. ' drops to ' .. cap) or '') .. '.';
+            propose('cap ' .. cap, string.format('Set the level cap %d -> %d?%s', c.cap, cap, more));
+        end
+    end
+    imgui.TextDisabled('Only the job you are on can change level here.');
 end
 
 local function draw()
@@ -164,18 +240,25 @@ local function draw()
                 imgui.Text(S.char.name);
                 imgui.Text(string.format('%s %d / %s %d   ·   cap %d   ·   %s gil', S.char.main, S.char.mlvl, S.char.sub,
                     S.char.slvl, S.char.cap, comma(S.char.gil)));
-                if #S.jobs > 0 then
-                    local parts = {};
-                    for _, j in ipairs(S.jobs) do parts[#parts + 1] = j[1] .. ' ' .. j[2]; end
-                    imgui.PushTextWrapPos(420);
-                    imgui.TextWrapped(table.concat(parts, '   '));
-                    imgui.PopTextWrapPos();
+                local row = {};
+                for i, j in ipairs(S.jobs) do
+                    row[#row + 1] = string.format('%-3s %2d', j[1], j[2]);
+                    if #row == 6 or i == #S.jobs then
+                        imgui.Text(table.concat(row, '   '));
+                        row = {};
+                    end
                 end
+                drawEdits();
+            end
+            if S.result then
+                imgui.Separator();
+                imgui.PushTextWrapPos(420);
+                if S.result.ok then imgui.TextColored({ 0.55, 0.9, 0.55, 1.0 }, S.result.text);
+                else imgui.TextColored({ 1.0, 0.55, 0.55, 1.0 }, S.result.text); end
+                imgui.PopTextWrapPos();
             end
             imgui.Separator();
-            if imgui.Button('Refresh') then ask('hello'); end
-            imgui.SameLine();
-            imgui.TextDisabled('read only for now');
+            if imgui.Button('Refresh') then S.result = nil; ask('hello'); end
         end
     end
     imgui.End();

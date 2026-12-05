@@ -1,6 +1,12 @@
 # XI Forever Character Editor, in the game (early preview)
 
-The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. It is in **phase 0**: it connects and shows the character (jobs, levels, gil, level cap) read-only. Editing comes in the next phases.
+The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. It is in **phase 1**: it shows the character (jobs, levels, gil, level cap) and edits:
+
+- **Gil**, from 0 to 999,999,999.
+- **The level of the job you are on.** The server can only change that job's level while you play, so change jobs in the game first to edit another one. Experience in the level resets to 0. A level above the cap raises the cap with it.
+- **The level cap**, in the world's steps (50, 55, ... up to its `MAX_LEVEL`). Raising it counts its Limit Break quests as done, and needs a job at the old cap first, as in the game. Lowering it takes those quests back and brings the job you are on down to the new cap; it is refused while another job is above it.
+
+Each edit asks Yes / No first, and the server checks it again before it changes anything. Level edits are refused in a fight and while your level is synced or restricted.
 
 ## Only your own world, on this PC
 

@@ -30,7 +30,13 @@ class ServerModuleTests(unittest.TestCase):
         self.lua = lupa.LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute("""
             package.loaded['modules/module_utils'] = true
-            xi = { msg = { channel = { SYSTEM_3 = 3 } }, objType = { PC = 1 }, module = {} }
+            xi = { msg = { channel = { SYSTEM_3 = 3 } }, objType = { PC = 1 }, module = {},
+                   settings = { main = { MAX_LEVEL = 75, INITIAL_LEVEL_CAP = 50 } },
+                   effect = { LEVEL_RESTRICTION = 143, LEVEL_SYNC = 269 },
+                   quest = { id = { jeuno = { IN_DEFIANT_CHALLENGE = 128, ATOP_THE_HIGHEST_MOUNTAINS = 129,
+                       WHENCE_BLOWS_THE_WIND = 130, RIDING_ON_THE_CLOUDS = 131, SHATTERING_STARS = 132 },
+                       ahtUrhgan = { THE_BEAST_WITHIN = 40, BREAKING_THE_BONDS_OF_FATE = 41 },
+                       bastok = { ACHIEVING_TRUE_POWER = 85 } } } }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
             coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
@@ -40,18 +46,27 @@ class ServerModuleTests(unittest.TestCase):
                 return load(coop_file)
             end
             function make_player(guest)
-                local p = { said = {}, guest = guest }
+                local p = { said = {}, guest = guest, gil = 12345, cap = 50, main = 4, levels = { [4] = 37, [5] = 18 },
+                            quests = {}, effects = {}, engaged = false }
                 function p:printToPlayer(text) self.said[#self.said + 1] = text end
                 function p:getObjType() return 1 end
                 function p:getCharVar(name) if name == 'COOP_GUEST' and self.guest then return 1 end return 0 end
                 function p:getName() return 'Adventurer' end
-                function p:getMainJob() return 4 end
-                function p:getMainLvl() return 37 end
+                function p:getMainJob() return self.main end
+                function p:getMainLvl() return self.levels[self.main] end
                 function p:getSubJob() return 5 end
-                function p:getSubLvl() return 18 end
-                function p:getGil() return 12345 end
-                function p:getLevelCap() return 50 end
-                function p:getJobLevel(id) if id == 4 then return 37 elseif id == 5 then return 18 end return 0 end
+                function p:getSubLvl() return self.levels[5] end
+                function p:getGil() return self.gil end
+                function p:setGil(n) self.gil = n end
+                function p:getLevelCap() return self.cap end
+                function p:setLevelCap(n) self.cap = n end
+                function p:setLevel(n) self.levels[self.main] = n end
+                function p:getJobLevel(id) return self.levels[id] or 0 end
+                function p:completeQuest(log, id) self.quests[log .. ':' .. id] = true end
+                function p:delQuest(log, id) self.quests[log .. ':' .. id] = nil end
+                function p:hasCompletedQuest(log, id) return self.quests[log .. ':' .. id] == true end
+                function p:hasStatusEffect(id) return self.effects[id] == true end
+                function p:isEngaged() return self.engaged end
                 return p
             end
         """)
@@ -59,16 +74,98 @@ class ServerModuleTests(unittest.TestCase):
 
     PRIVATE = "return { hosting = false, world = 'w' }"
 
-    def run_cmd(self, action, guest=False, coop=PRIVATE):
+    def run_cmd(self, action, guest=False, coop=PRIVATE, player=None):
         self.lua.globals().coop_file = coop
-        player = self.lua.eval(f"make_player({'true' if guest else 'false'})")
-        self.lua.globals().commands.xifedit.onTrigger(player, action)
-        return list(player.said.values())
+        player = player or self.lua.eval(f"make_player({'true' if guest else 'false'})")
+        words = action.split()
+        self.lua.globals().commands.xifedit.onTrigger(player, *(words + [None] * (3 - len(words))))
+        said = list(player.said.values())
+        player.said = self.lua.table()
+        return said
 
     def test_owner_on_a_private_world(self):
-        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.2|private"])
+        self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.3|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
-        self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18", "xifedit:end|state"])
+        self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18",
+                                "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
+
+    # ---- the edits
+    def player(self):
+        return self.lua.eval("make_player(false)")
+
+    def test_gil(self):
+        p = self.player()
+        said = self.run_cmd("gil 5000", player=p)
+        self.assertEqual(said[0], "xifedit:done|Gil 12,345 -> 5,000.")
+        self.assertEqual(p.gil, 5000)
+        self.assertTrue(said[1].startswith("xifedit:char|") and said[-1] == "xifedit:end|state")
+        for bad in ("-1", "1000000000", "1.5", "lots", ""):
+            said = self.run_cmd("gil " + bad, player=p)
+            self.assertTrue(said[0].startswith("xifedit:error|Gil goes from 0 to 999,999,999"), bad)
+        self.assertEqual(p.gil, 5000)
+
+    def test_level_within_the_cap(self):
+        p = self.player()
+        said = self.run_cmd("level 45", player=p)
+        self.assertEqual(said[0], "xifedit:done|BLM level 37 -> 45 (experience in the level reset to 0).")
+        self.assertEqual((p.levels[4], p.cap), (45, 50))
+
+    def test_level_above_the_cap_raises_it_with_its_quests(self):
+        p = self.player()
+        said = self.run_cmd("level 62", player=p)
+        self.assertIn("Level cap 50 -> 65 (Limit Break quests done: 3).", said[0])
+        self.assertEqual((p.levels[4], p.cap), (62, 65))
+        self.assertEqual(sorted(p.quests.keys()), ["3:128", "3:129", "3:130"])
+
+    def test_level_75_on_blue_mage_uses_its_own_quest(self):
+        p = self.player()
+        p.main, p.levels[16] = 16, 70
+        p.cap = 70
+        self.run_cmd("level 75", player=p)
+        self.assertEqual(list(p.quests.keys()), ["6:40"])
+
+    def test_level_limits_and_sync(self):
+        p = self.player()
+        for bad in ("0", "76", "x"):
+            self.assertTrue(self.run_cmd("level " + bad, player=p)[0].startswith("xifedit:error|Levels go from 1 to 75"))
+        p.effects[269] = True
+        self.assertIn("synced", self.run_cmd("level 40", player=p)[0])
+        p.effects[269], p.engaged = None, True
+        self.assertIn("fight", self.run_cmd("level 40", player=p)[0])
+        self.assertEqual(p.levels[4], 37)
+
+    def test_cap_raise_needs_a_job_at_the_old_cap(self):
+        p = self.player()
+        self.assertTrue(self.run_cmd("cap 55", player=p)[0].startswith("xifedit:error|Breaking the limit to 55 needs a job at level 50"))
+        p.levels[4] = 50
+        self.assertEqual(self.run_cmd("cap 55", player=p)[0], "xifedit:done|Level cap 50 -> 55 (Limit Break quests done: 1).")
+        said = self.run_cmd("cap 65", player=p)       # needs a job at 60; the highest is 50
+        self.assertTrue(said[0].startswith("xifedit:error|Breaking the limit to 65 needs a job at level 60"))
+        self.assertEqual(p.cap, 55)
+        self.assertTrue(self.run_cmd("cap 52", player=p)[0].startswith("xifedit:error|The level cap can be 50, 55"))
+
+    def test_cap_lower_takes_quests_back_and_the_current_job_down(self):
+        p = self.player()
+        self.run_cmd("level 70", player=p)
+        said = self.run_cmd("cap 55", player=p)
+        self.assertEqual(said[0], "xifedit:done|Level cap 70 -> 55. BLM lowered 70 -> 55.")
+        self.assertEqual((p.cap, p.levels[4]), (55, 55))
+        self.assertEqual(list(p.quests.keys()), ["3:128"])
+
+    def test_cap_lower_refuses_when_another_job_is_above_it(self):
+        p = self.player()
+        p.cap, p.levels[5] = 60, 58
+        said = self.run_cmd("cap 55", player=p)
+        self.assertTrue(said[0].startswith("xifedit:error|RDM is level 58, above 55"))
+        self.assertEqual(p.cap, 60)
+
+    def test_edits_refused_like_everything_else(self):
+        for coop, guest in (("return { hosting = true, world = 'w' }", False), (self.PRIVATE, True), (None, False)):
+            p = self.lua.eval(f"make_player({'true' if guest else 'false'})")
+            said = self.run_cmd("gil 1", coop=coop, player=p)
+            self.assertEqual(len(said), 1)
+            self.assertTrue(said[0].startswith("xifedit:refused|"))
+            self.assertEqual(p.gil, 12345)
 
     def test_hosting_world_refuses(self):
         said = self.run_cmd("state", coop="return { hosting = true, world = 'w' }")
