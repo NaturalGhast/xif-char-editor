@@ -34,6 +34,20 @@ INSERT INTO `item_basic` VALUES (65535,0,'gil','gil','x',@CURRENCY_TYPE,0,0,@NON
 """
 
 
+# the head of item_basic.sql: the auction house categories, named in their comments, end at @GENERAL_TYPE
+HEADER = """SET @NONE = 0; -- Zero means does not appear in AH at all
+SET @SWORD = 3; -- Weapons->Sword
+SET @HEAD = 17; -- Armor->Head
+SET @MEDICINES = 33; -- Medicines
+SET @CRYSTALS = 35; -- Crystals
+SET @GENERAL_TYPE = 1;
+SET @FLAG_EX = 16384; -- 0x04000
+"""
+# a sword the auction house has no category for: the browser files it by its weapon skill
+SWORD_ROW = "INSERT INTO `item_basic` VALUES (16535,0,'bronze_sword','bronze_sword','x',@WEAPON_TYPE,1,0,@NONE,1);\n"
+CAP_ROW = "INSERT INTO `item_basic` VALUES (12505,0,'bronze_cap','bronze_cap','x',@ARMOR_TYPE,1,0,@NONE,1);\n"
+
+
 @unittest.skipIf(lupa is None, "lupa is not installed")
 class ServerModuleTests(unittest.TestCase):
     """The server half: who gets an answer, and what it says."""
@@ -321,26 +335,31 @@ class AddonTests(unittest.TestCase):
             self.assertEqual((sent, typed), ([], []), cmd)
 
     # ---- the window, clicked through with a stand-in ImGui
-    def window(self):
+    def window(self, ashita_dir=None):
         """A local game with the window open and a character on screen; `click` lists the buttons to press next frame
         (label starts), `typed` what the boxes hold, `drawn` every text drawn in the last frame."""
         lua = self.load_addon('xiloader.exe --server 127.0.0.1')
+        lua.globals().ASHITA_DIR = ashita_dir
         lua.execute("""
-            local items = { [4096] = { Name = { 'Fire Crystal' }, StackSize = 12, Flags = 0 },
+            local items = { [16535] = { Name = { 'Bronze Sword' }, StackSize = 1, Flags = 0, Level = 1, Slots = 3, Skill = 3,
+                                        Jobs = 0x2 + 0x80 },
+                            [12505] = { Name = { 'Bronze Cap' }, StackSize = 1, Flags = 0, Level = 20, Slots = 0x10, Jobs = 0x2 },
+                            [4096] = { Name = { 'Fire Crystal' }, StackSize = 12, Flags = 0 },
                             [4112] = { Name = { 'Potion' }, StackSize = 12, Flags = 0 },
                             [9091] = { Name = { 'Rare Rod' }, StackSize = 1, Flags = 0xC000 } }
             AshitaCore.GetResourceManager = function() return { GetItemById = function(self, id) return items[id] end } end
             click, typed, drawn = {}, {}, {}
+            if ASHITA_DIR then AshitaCore.GetInstallPath = function() return ASHITA_DIR end end
             setmetatable(package.loaded['imgui'], { __index = function(t, k)
                 return function(a, b)
-                    if k == 'Begin' or k == 'BeginChild' or k == 'BeginTable' then return true end
+                    if k:sub(1, 5) == 'Begin' then return true end
                     if k == 'Text' or k == 'TextWrapped' then drawn[#drawn + 1] = a end
                     if k == 'TextColored' then drawn[#drawn + 1] = b end
                     if (k == 'InputText' or k == 'InputInt') and typed[a] ~= nil then
                         if b[1] ~= typed[a] then b[1] = typed[a] return true end
                         return false
                     end
-                    if k == 'Button' or k == 'SmallButton' then
+                    if k == 'Button' or k == 'SmallButton' or k == 'Selectable' then
                         for _, c in ipairs(click) do if a:find(c, 1, true) == 1 then return true end end
                     end
                     return false
@@ -393,6 +412,33 @@ class AddonTests(unittest.TestCase):
         drawn = list(lua.globals().drawn.values())
         self.assertIn("Gil goes from 0 to 999,999,999. (really)", drawn)
         self.assertIn("BLM -> level 9", drawn)                       # still pending
+
+    def test_item_browser_categories_and_filters(self):
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "server", "sql"))
+        os.makedirs(os.path.join(root, "Ashita"))
+        with open(os.path.join(root, "server", "sql", "item_basic.sql"), "w", encoding="utf-8") as f:
+            f.write(HEADER + ITEM_SQL.replace("@HEAD,1);", "@NONE,1);") + SWORD_ROW + CAP_ROW)
+        try:
+            lua = self.window(os.path.join(root, "Ashita") + os.sep)
+            lua.execute("frame({ 'Items & Gil' }); for i = 1, 40 do frame() end")
+            drawn = list(lua.globals().drawn.values())
+            self.assertIn("Fire Crystal", drawn)                         # all items, by name
+            lua.execute("frame({ 'v Weapons', '> Weapons' }); frame()")   # a group: the sword, though the AH has no category for it
+            drawn = list(lua.globals().drawn.values())
+            self.assertIn("Bronze Sword", drawn)
+            self.assertNotIn("Fire Crystal", drawn)
+            lua.execute("frame({ 'All items' }); frame({ '> Armor', 'v Armor' }); frame({ '      Head' }); frame()")
+            drawn = list(lua.globals().drawn.values())
+            self.assertEqual([d for d in drawn if d.startswith("Bronze")], ["Bronze Cap"])
+            lua.execute("frame({ 'All items' }); frame({ 'My job & level' }); frame()")   # BLM 5: no WAR gear
+            drawn = list(lua.globals().drawn.values())
+            self.assertNotIn("Bronze Sword", drawn)
+            self.assertNotIn("Bronze Cap", drawn)
+            self.assertIn("Fire Crystal", drawn)                          # (no jobs on a crystal: not gear)
+        finally:
+            import shutil
+            shutil.rmtree(root)
 
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()

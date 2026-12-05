@@ -1,5 +1,5 @@
 --[[
-XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 2: gil, levels, the cap, and items, laid out like the desktop app.
+XI Forever Character Editor, in-game (Ashita v4 add-on), by NaturalGhast. Phase 2: gil, levels, the cap, and items (with an item browser), laid out like the desktop app.
 
 ONLY FOR YOUR OWN XI: FOREVER OFFLINE WORLD, PLAYED ON THIS PC. The add-on reads the address the game was started
 for (xiloader's --server) and does nothing at all, not even a hello to the server, unless it is this PC
@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.5';
+addon.version = '0.6';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -38,6 +38,9 @@ local S = {
     edit = { gil = { 0 }, level = { 1 } },
     find = { '' },        -- the item search box
     qty = { 1 },
+    filter = { cat = nil, group = nil, job = 0, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
+               giveable = { true }, sort = 'name' },
+    openGroups = {},      -- the item categories opened in the browser
     queue = {},           -- the pending changes: { key, action, title, auto = { lines }, note, ok, answer }
     applying = false,     -- Apply is sending the queue
     current = nil,        -- the change the server is answering
@@ -249,48 +252,234 @@ local function onLine(payload)
     end
 end
 
--------------------------------------------------------------------------------- items
--- Names, stack sizes and Rare / Ex come from the game's own item data on this PC (Ashita's resource manager), read
--- once, a slice per frame. The server checks again from its own item list before it gives anything.
+-------------------------------------------------------------------------------- the item catalog
+-- Two sources, both on this PC, read once, a slice per frame:
+--   * the game's own item data (Ashita's resource manager): name, level, jobs, equipment slots, weapon skill, stack
+--     size, Rare / Ex, description;
+--   * the world's item list (server/sql/item_basic.sql, next to this Ashita): the auction house category of each
+--     item, with the category names from the file's own SET lines (Weapons->Sword, Food->Meals->Sweets, ...).
+-- An item the auction house doesn't sell (no category) is placed by what it is: gear by slot, weapons by skill.
+-- The server checks again from its own item list before it gives anything.
 local FLAG_EX, FLAG_RARE = 0x4000, 0x8000;
-local index = { list = {}, next = 1, done = false };
+local MAX_ID = 65534;
 
-local function indexSome(n)
-    if index.done then return; end
+local catalog = {
+    items = {}, byId = {},        -- { id, name, lower, stack, rare, ex, level, jobs, slots, skill, ah, serverType, cat }
+    nextId = 1, clientDone = false,
+    ahNames = {}, ah = {}, sType = {}, serverDone = false, serverFound = false, lines = nil,
+    tree = nil,                   -- { { name = 'Weapons', cats = { { key, label, count } }, count }, ... }
+    ready = false,
+};
+
+-- where the weapon skills and equipment slots go when the auction house has no category for an item
+local SKILL_CAT = { [1] = 1, [2] = 2, [3] = 3, [4] = 4, [5] = 5, [6] = 6, [7] = 7, [8] = 8, [9] = 9, [10] = 10,
+                    [11] = 11, [12] = 12, [25] = 13, [26] = 13, [27] = 15, [41] = 14, [42] = 14, [45] = 14, [48] = 47 };
+local SLOT_CAT = { { 0x0010, 17 }, { 0x0020, 18 }, { 0x0040, 19 }, { 0x0080, 20 }, { 0x0100, 21 }, { 0x0200, 22 },
+                   { 0x0400, 23 }, { 0x1800, 24 }, { 0x6000, 25 }, { 0x8000, 26 }, { 0x0008, 15 } };
+local OTHER_CAT = 'Others->Not sold at auction';
+local GROUP_ORDER = { 'Weapons', 'Armor', 'Scrolls', 'Medicines', 'Furnishing', 'Materials', 'Food', 'Crystals', 'Others' };
+
+local function serverItemFile()
+    local ok, base = pcall(function() return AshitaCore:GetInstallPath(); end);
+    if not ok or type(base) ~= 'string' or base == '' then return nil; end
+    if not base:match('[/\\]$') then base = base .. '\\'; end
+    return base .. '..\\server\\sql\\item_basic.sql';
+end
+
+local function readClient(n)
     local okR, rm = pcall(function() return AshitaCore:GetResourceManager(); end);
-    if not okR or rm == nil then index.done = true; return; end
-    local last = math.min(index.next + n - 1, 65534);
-    for id = index.next, last do
+    if not okR or rm == nil then catalog.clientDone = true; return; end
+    local last = math.min(catalog.nextId + n - 1, MAX_ID);
+    for id = catalog.nextId, last do
         local ok, it = pcall(rm.GetItemById, rm, id);
         if ok and it ~= nil then
             local name = it.Name and it.Name[1];
             if type(name) == 'string' and #name > 1 and name ~= '.' then
                 local flags = tonumber(it.Flags) or 0;
-                index.list[#index.list + 1] = { id = id, name = name, lower = name:lower(),
-                    stack = math.max(1, tonumber(it.StackSize) or 1),
-                    rare = bit.band(flags, FLAG_RARE) ~= 0, ex = bit.band(flags, FLAG_EX) ~= 0 };
+                local item = { id = id, name = name, lower = name:lower(), stack = math.max(1, tonumber(it.StackSize) or 1),
+                    rare = bit.band(flags, FLAG_RARE) ~= 0, ex = bit.band(flags, FLAG_EX) ~= 0,
+                    level = tonumber(it.Level) or 0, jobs = tonumber(it.Jobs) or 0, slots = tonumber(it.Slots) or 0,
+                    skill = tonumber(it.Skill) or 0, shield = tonumber(it.ShieldSize) or 0 };
+                catalog.items[#catalog.items + 1] = item;
+                catalog.byId[id] = item;
             end
         end
     end
-    index.next = last + 1;
-    index.done = index.next > 65534;
+    catalog.nextId = last + 1;
+    catalog.clientDone = catalog.nextId > MAX_ID;
 end
 
-local function search(text, most)
-    local found, words = {}, {};
-    for w in text:lower():gmatch('%S+') do words[#words + 1] = w; end
-    if #words == 0 then return found; end
-    for _, it in ipairs(index.list) do
-        local all = true;
-        for _, w in ipairs(words) do
-            if not it.lower:find(w, 1, true) then all = false; break; end
+local function readServer(n)
+    if catalog.lines == nil then
+        local path = serverItemFile();
+        local f = path and io.open(path, 'r');
+        if not f then catalog.serverDone = true; return; end
+        f:close();
+        catalog.serverFound, catalog.inAh, catalog.ahIds = true, true, {};
+        catalog.lines = io.lines(path);
+    end
+    for _ = 1, n do
+        local row = catalog.lines();
+        if row == nil then catalog.serverDone = true; return; end
+        -- the auction house categories: the SET lines before @GENERAL_TYPE, named in their comments
+        local key, value, label = row:match('^SET @([%w_]+)%s*=%s*(%d+);%s*%-%-%s*(.-)%s*$');
+        if key == nil then key, value = row:match('^SET @([%w_]+)%s*=%s*(%d+);'); end
+        if key == 'GENERAL_TYPE' then catalog.inAh = false; end
+        value = tonumber(value);
+        if catalog.inAh and key and label and value and value > 0 and value < 255 and label ~= '(Unused)' then
+            catalog.ahNames[value] = label;
+            catalog.ahIds[key] = value;
         end
-        if all then
-            found[#found + 1] = it;
-            if #found >= most then break; end
+        local id, stype, ah = row:match("^INSERT INTO `item_basic` VALUES %((%d+),%d+,'[^']*','[^']*','[^']*',@([%w_]+),.*,@([%w_]+),%d+%);");
+        if id then
+            catalog.ah[tonumber(id)], catalog.sType[tonumber(id)] = ah, stype;
         end
     end
-    return found;
+end
+
+-- the category of an item: the auction house's, or one from what it is
+local function categorize(it, ahIds)
+    local ahKey = catalog.ah[it.id];
+    local cat = ahKey and ahIds[ahKey];
+    if cat and catalog.ahNames[cat] then return catalog.ahNames[cat]; end
+    if it.slots ~= 0 then
+        if bit.band(it.slots, 0x0007) ~= 0 then
+            if bit.band(it.slots, 0x0003) == 0x0002 and it.shield > 0 then return catalog.ahNames[16] or 'Armor->Shield'; end
+            if bit.band(it.slots, 0x0003) == 0x0002 and it.skill == 0 then return catalog.ahNames[62] or 'Weapons->Ammo&Misc->Grips'; end
+            local c = SKILL_CAT[it.skill];
+            if c and catalog.ahNames[c] then return catalog.ahNames[c]; end
+        end
+        for _, sc in ipairs(SLOT_CAT) do
+            if bit.band(it.slots, sc[1]) ~= 0 and catalog.ahNames[sc[2]] then return catalog.ahNames[sc[2]]; end
+        end
+    end
+    return OTHER_CAT;
+end
+
+local function finish()
+    local ahIds = catalog.ahIds or {};
+    if not catalog.serverFound then          -- no server file: gear by slot and skill still works, with these names
+        local names = { [1] = 'Weapons->H2H', [2] = 'Weapons->Dagger', [3] = 'Weapons->Sword', [4] = 'Weapons->Greatsword',
+            [5] = 'Weapons->Axe', [6] = 'Weapons->Greataxe', [7] = 'Weapons->Scythe', [8] = 'Weapons->Polearm',
+            [9] = 'Weapons->Katana', [10] = 'Weapons->Greatkatana', [11] = 'Weapons->Club', [12] = 'Weapons->Staff',
+            [13] = 'Weapons->Bow', [14] = 'Weapons->Instruments', [15] = 'Weapons->Ammo&Misc->Ammunition',
+            [16] = 'Armor->Shield', [17] = 'Armor->Head', [18] = 'Armor->Body', [19] = 'Armor->Hands', [20] = 'Armor->Legs',
+            [21] = 'Armor->Feet', [22] = 'Armor->Neck', [23] = 'Armor->Waist', [24] = 'Armor->Earrings',
+            [25] = 'Armor->Rings', [26] = 'Armor->Back', [47] = 'Weapons->Ammo&Misc->Fishing Gear',
+            [62] = 'Weapons->Ammo&Misc->Grips' };
+        for k, v in pairs(names) do catalog.ahNames[k] = v; end
+    end
+
+    local groups, byName = {}, {};
+    for _, it in ipairs(catalog.items) do
+        it.cat = categorize(it, ahIds);
+        it.serverType = catalog.sType[it.id];
+        local top, rest = it.cat:match('^([^-]+)%->(.+)$');
+        top = top or it.cat;
+        local g = byName[top];
+        if g == nil then
+            g = { name = top, cats = {}, byKey = {}, count = 0 };
+            byName[top] = g;
+            groups[#groups + 1] = g;
+        end
+        g.count = g.count + 1;
+        if rest then
+            local c = g.byKey[it.cat];
+            if c == nil then
+                c = { key = it.cat, label = rest:gsub('%->', ': '):gsub('&', ' & '), count = 0 };
+                g.byKey[it.cat] = c;
+                g.cats[#g.cats + 1] = c;
+            end
+            c.count = c.count + 1;
+        end
+    end
+    local rank = {};
+    for i, name in ipairs(GROUP_ORDER) do rank[name] = i; end
+    table.sort(groups, function(a, b) return (rank[a.name] or 99) < (rank[b.name] or 99) or
+        ((rank[a.name] or 99) == (rank[b.name] or 99) and a.name < b.name); end);
+    for _, g in ipairs(groups) do
+        table.sort(g.cats, function(a, b) return a.label < b.label; end);
+    end
+    catalog.tree = groups;
+    catalog.ready = true;
+end
+
+-- a slice of the work per frame; returns how far along it is (0..100)
+local function buildCatalog()
+    if catalog.ready then return 100; end
+    if not catalog.clientDone then readClient(3000); end
+    if not catalog.serverDone then readServer(2500); end
+    if catalog.clientDone and catalog.serverDone then finish(); return 100; end
+    return math.floor(math.min(catalog.nextId / MAX_ID, 1) * 90);
+end
+
+-- why an item can't be given (nil = it can); as the server checks it
+local function blocked(it, maxLevel)
+    if it.id == 65535 or it.serverType == 'CURRENCY_TYPE' then return 'currency'; end
+    if it.serverType == 'LINKSHELL_TYPE' or (it.id >= 513 and it.id <= 515) then return 'made in the game'; end
+    if maxLevel and it.level > maxLevel then return 'above level ' .. maxLevel; end
+    if catalog.serverFound and catalog.sType[it.id] == nil then return 'not in this world'; end
+    return nil;
+end
+
+local JOB_ORDER = { 'WAR', 'MNK', 'WHM', 'BLM', 'RDM', 'THF', 'PLD', 'DRK', 'BST', 'BRD', 'RNG', 'SAM', 'NIN', 'DRG',
+                    'SMN', 'BLU', 'COR', 'PUP', 'DNC', 'SCH', 'GEO', 'RUN' };
+local ALL_JOBS = 0;
+for i = 1, #JOB_ORDER do ALL_JOBS = bit.bor(ALL_JOBS, bit.lshift(1, i)); end
+
+local function jobsText(mask)
+    if mask == 0 then return ''; end
+    if bit.band(mask, ALL_JOBS) == ALL_JOBS then return 'All jobs'; end
+    local t = {};
+    for i, abbr in ipairs(JOB_ORDER) do
+        if bit.band(mask, bit.lshift(1, i)) ~= 0 then t[#t + 1] = abbr; end
+    end
+    if #t > 6 then return #t .. ' jobs'; end
+    return table.concat(t, ' ');
+end
+
+-- the items that pass the filters, sorted; cached until a filter changes
+local filtered = { key = nil, list = {} };
+
+local function filterItems(f, maxLevel)
+    local key = table.concat({ f.cat or '', f.group or '', f.text, f.job, f.maxLvl, tostring(f.hideRare), tostring(f.hideEx),
+                               tostring(f.giveable), f.sort }, '|');
+    if filtered.key == key then return filtered.list; end
+    local words = {};
+    for w in f.text:lower():gmatch('%S+') do words[#words + 1] = w; end
+    local jobBit = f.job > 0 and bit.lshift(1, f.job) or 0;
+    local list = {};
+    for _, it in ipairs(catalog.items) do
+        local ok = true;
+        if f.cat and it.cat ~= f.cat then ok = false;
+        elseif f.group and not (it.cat == f.group or it.cat:sub(1, #f.group + 2) == f.group .. '->') then ok = false; end
+        if ok and jobBit ~= 0 and it.jobs ~= 0 and bit.band(it.jobs, jobBit) == 0 then ok = false; end  -- (gear only)
+        if ok and f.maxLvl > 0 and it.level > f.maxLvl then ok = false; end
+        if ok and f.hideRare and it.rare then ok = false; end
+        if ok and f.hideEx and it.ex then ok = false; end
+        if ok and f.giveable and blocked(it, maxLevel) then ok = false; end
+        if ok then
+            for _, w in ipairs(words) do
+                if not it.lower:find(w, 1, true) then ok = false; break; end
+            end
+        end
+        if ok then list[#list + 1] = it; end
+    end
+    if f.sort == 'level' then
+        table.sort(list, function(a, b) return a.level < b.level or (a.level == b.level and a.lower < b.lower); end);
+    else
+        table.sort(list, function(a, b) return a.lower < b.lower; end);
+    end
+    filtered.key, filtered.list = key, list;
+    return list;
+end
+
+local function itemDescription(id)
+    local ok, text = pcall(function()
+        local it = AshitaCore:GetResourceManager():GetItemById(id);
+        return it and it.Description and it.Description[1];
+    end);
+    return ok and type(text) == 'string' and text or nil;
 end
 
 -------------------------------------------------------------------------------- the look: the desktop app's
@@ -565,6 +754,90 @@ local function jobsTab()
     end
 end
 
+local SHOW_MOST = 250;
+
+local function categoriesPane()
+    local f = S.filter;
+    local all = f.cat == nil and f.group == nil;
+    if imgui.Selectable(string.format('All items  (%s)##xifedit_all', comma(#catalog.items)), all) then
+        f.cat, f.group = nil, nil;
+    end
+    for _, g in ipairs(catalog.tree) do
+        local open = S.openGroups[g.name];
+        local label = string.format('%s %s  (%s)##xifedit_grp_%s', (#g.cats > 0) and (open and 'v' or '>') or ' ',
+            g.name, comma(g.count), g.name);
+        if imgui.Selectable(label, f.group == g.name and f.cat == nil) then
+            f.group, f.cat = g.name, nil;
+            S.openGroups[g.name] = not open;
+        end
+        if open and #g.cats > 0 then
+            for _, cat in ipairs(g.cats) do
+                if imgui.Selectable(string.format('      %s  (%s)##xifedit_cat_%s', cat.label, comma(cat.count), cat.key),
+                        f.cat == cat.key) then
+                    f.cat, f.group = cat.key, nil;
+                end
+            end
+        end
+    end
+end
+
+local function resultsPane(list, maxLevel)
+    local shown = math.min(#list, SHOW_MOST);
+    txt(string.format('%s item%s', comma(#list), #list == 1 and '' or 's'), C.muted);
+    if #list > SHOW_MOST then
+        same(); txt(string.format('- showing the first %d; narrow it down with the filters', SHOW_MOST), C.muted);
+    end
+    if #list == 0 then
+        txt('Nothing matches. Try another category, or clear a filter.', C.muted);
+        return;
+    end
+    local flags = bit.bor(rawget(_G, 'ImGuiTableFlags_RowBg') or 0, rawget(_G, 'ImGuiTableFlags_BordersInnerH') or 0,
+                          rawget(_G, 'ImGuiTableFlags_SizingFixedFit') or 0);
+    if imgui.BeginTable('##xifedit_items', 5, flags) then
+        local ok, err = pcall(function()
+            imgui.TableSetupColumn('ITEM', rawget(_G, 'ImGuiTableColumnFlags_WidthStretch') or 0);
+            imgui.TableSetupColumn('LV', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 34);
+            imgui.TableSetupColumn('JOBS', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 150);
+            imgui.TableSetupColumn('STACK', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 50);
+            imgui.TableSetupColumn('', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 110);
+            imgui.TableNextRow();
+            for _, h in ipairs({ 'Item', 'Lv', 'Jobs', 'Stack', '' }) do imgui.TableNextColumn(); subheading(h); end
+            for i = 1, shown do
+                local it = list[i];
+                local why = blocked(it, maxLevel);
+                imgui.TableNextRow();
+                imgui.TableNextColumn();
+                txt(it.name, why and C.muted or C.text);
+                if imgui.IsItemHovered() then
+                    local d = itemDescription(it.id);
+                    if d and d ~= '' then
+                        imgui.SetTooltip((it.name .. '\n\n' .. d):gsub('%%', '%%%%'));
+                    end
+                end
+                if it.rare then same(); tag('Rare'); end
+                if it.ex then same(); tag('Ex'); end
+                imgui.TableNextColumn(); txt(it.level > 0 and tostring(it.level) or '', C.muted);
+                imgui.TableNextColumn(); txt(jobsText(it.jobs), C.muted);
+                imgui.TableNextColumn(); txt(it.stack > 1 and tostring(it.stack) or '', C.muted);
+                imgui.TableNextColumn();
+                if why then
+                    txt(why, C.muted);
+                elseif button('Add##xifedit_add' .. it.id) then
+                    local q = it.rare and 1 or S.qty[1];
+                    local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d', it.id, q),
+                                 title = string.format('Give %d x %s -> Inventory', q, it.name) };
+                    if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
+                    if it.ex then op.note = 'Ex: it can\'t be traded away again.'; end
+                    if q > it.stack then op.note = string.format('%d stacks of %d.', math.ceil(q / it.stack), it.stack); end
+                    enqueue(op);
+                end
+            end
+        end);
+        imgui.EndTable();
+        if not ok then error(err, 0); end
+    end
+end
+
 local function itemsTab()
     local c, r = S.char, S.rules;
     heading('Items & Gil');
@@ -583,7 +856,15 @@ local function itemsTab()
 
     imgui.Spacing();
     subheading('Give items');
-    imgui.PushItemWidth(260);
+    local pct = buildCatalog();
+    if pct < 100 then
+        txt(string.format('Reading the item list... %d%%', pct), C.muted);
+        return;
+    end
+
+    local f = S.filter;
+    -- the filters: one row of what to look for, one of what to leave out
+    imgui.PushItemWidth(220);
     imgui.InputText('##xifedit_find', S.find, 48);
     imgui.PopItemWidth();
     same(); txt('Qty'); same();
@@ -592,39 +873,55 @@ local function itemsTab()
     imgui.PopItemWidth();
     if S.qty[1] < 1 then S.qty[1] = 1; end
     same(); txt('to Inventory', C.muted);
-    wrapped('Stacks fill up to the item\'s stack size; Rare items only once per character; gear above level ' ..
-        r.maxLevel .. ', currencies and linkshells can\'t be given.', C.muted);
 
-    if #S.find[1] < 2 then
-        txt('Type 2+ letters of an item name.', C.muted);
-        return;
-    end
-    if not index.done then
-        indexSome(4000);
-        txt(string.format('Reading the item list... %d%%', math.floor(index.next * 100 / 65534)), C.muted);
-    end
-    local found = search(S.find[1], 60);
-    local _, h = avail();
-    region('##xifedit_found', 0, math.max(120, h - 4), true, function()
-        if #found == 0 and index.done then txt('No item by that name.', C.muted); end
-        for _, it in ipairs(found) do
-            local w = avail();
-            txt(it.name);
-            if it.rare then same(); tag('Rare'); end
-            if it.ex then same(); tag('Ex'); end
-            if it.stack > 1 then same(); txt('stack ' .. it.stack, C.muted); end
-            same(math.max(200, w - 60));
-            if button('Add##xifedit_add' .. it.id) then
-                local q = it.rare and 1 or S.qty[1];
-                local op = { key = 'give:' .. it.id .. ':' .. nextId(), action = string.format('give %d %d', it.id, q),
-                             title = string.format('Give %d x %s -> Inventory', q, it.name) };
-                if it.rare and S.qty[1] > 1 then op.note = 'Rare: one at most, so 1.'; end
-                if it.ex then op.note = 'Ex: it can\'t be traded away again.'; end
-                enqueue(op);
+    txt('Job'); same();
+    imgui.PushItemWidth(100);
+    if imgui.BeginCombo('##xifedit_job', f.job == 0 and 'Any' or JOB_ORDER[f.job]) then
+        local ok, err = pcall(function()
+            if imgui.Selectable('Any##xifedit_job0', f.job == 0) then f.job = 0; end
+            for i, abbr in ipairs(JOB_ORDER) do
+                if imgui.Selectable(abbr .. '##xifedit_job' .. i, f.job == i) then f.job = i; end
             end
-            imgui.Separator();
+        end);
+        imgui.EndCombo();
+        if not ok then error(err, 0); end
+    end
+    imgui.PopItemWidth();
+    same(); txt('Level up to'); same();
+    imgui.PushItemWidth(100);
+    imgui.InputInt('##xifedit_maxlvl', f.maxLvl, 1, 10);
+    imgui.PopItemWidth();
+    f.maxLvl[1] = math.max(0, math.min(99, f.maxLvl[1]));
+    same();
+    if button('My job & level') then
+        for i, abbr in ipairs(JOB_ORDER) do
+            if abbr == c.main then f.job = i; end
         end
-    end);
+        f.maxLvl[1] = c.mlvl;
+    end
+    same();
+    if button('Clear filters') then
+        f.job, f.maxLvl[1], f.hideRare[1], f.hideEx[1], f.giveable[1] = 0, 0, false, false, true;
+        S.find[1] = '';
+    end
+
+    imgui.Checkbox('Hide Rare##xifedit_hr', f.hideRare); same();
+    imgui.Checkbox('Hide Ex##xifedit_hx', f.hideEx); same();
+    imgui.Checkbox('Only what can be given##xifedit_give', f.giveable); same();
+    txt('   Sort'); same();
+    if button('Name##xifedit_sortn', f.sort == 'name' and 'on' or nil) then f.sort = 'name'; end
+    same();
+    if button('Level##xifedit_sortl', f.sort == 'level' and 'on' or nil) then f.sort = 'level'; end
+    if f.maxLvl[1] == 0 then same(); txt('  (level 0 = any)', C.muted); end
+
+    local list = filterItems({ cat = f.cat, group = f.group, text = S.find[1], job = f.job, maxLvl = f.maxLvl[1],
+        hideRare = f.hideRare[1], hideEx = f.hideEx[1], giveable = f.giveable[1], sort = f.sort }, r.maxLevel);
+
+    local _, h = avail();
+    h = math.max(160, h);
+    region('##xifedit_cats', 250, h, true, categoriesPane);
+    same();
+    region('##xifedit_results', 0, h, true, function() resultsPane(list, r.maxLevel); end);
 end
 
 local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab } };
@@ -702,11 +999,11 @@ end
 
 local function body()
     local _, h = avail();
-    region('##xifedit_nav', 150, h, false, nav);
+    region('##xifedit_nav', 140, h, false, nav);
     same();
     local w = avail();
     styled({ { 'ImGuiCol_ChildBg', C.panel } }, { { 'ImGuiStyleVar_WindowPadding', { 18, 16 } } }, function()
-        region('##xifedit_panel', math.max(300, w - 360), h, true, function()
+        region('##xifedit_panel', math.max(300, w - 350), h, true, function()
             if not S.isLocal then
                 heading('Not available here');
                 wrapped(S.why, C.bad);
@@ -732,7 +1029,8 @@ end
 local function draw()
     if not S.open[1] then return; end
     uid = 0;
-    imgui.SetNextWindowSize({ 1060, 640 }, ImGuiCond_FirstUseEver);
+    imgui.SetNextWindowSize({ 1320, 800 }, ImGuiCond_FirstUseEver);
+    pcall(imgui.SetNextWindowSizeConstraints, { 1180, 600 }, { 4000, 3000 });
     local n = push(WINDOW_COLORS, WINDOW_VARS);
     local shown = imgui.Begin('XI Forever Character Editor##xifedit', S.open, rawget(_G, 'ImGuiWindowFlags_NoCollapse') or 0);
     local ok, err = true, nil;
