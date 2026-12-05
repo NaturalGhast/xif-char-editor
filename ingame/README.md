@@ -76,10 +76,6 @@ While you play, the in-game editor also refuses level and level cap changes in a
 
 ![A level cap change refused until a job reaches the old cap, with its Bypass button](../docs/ingame/11-requirement-bypass.png)
 
-**Desktop app only:** what the server can't change while you play.
-
-![The Desktop app only tab](../docs/ingame/12-desktop-app-only.png)
-
 ## Only your own world, on this PC
 
 The in-game editor never works over a network connection. It checks that twice, and both checks must pass:
