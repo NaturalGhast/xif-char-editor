@@ -151,6 +151,8 @@ The app keeps its settings and a log in `%LOCALAPPDATA%\XIForeverCharEditor`.
 
 The editor also runs as a window inside the game: an Ashita add-on and a small server module, in [`ingame/`](ingame/README.md). It has the desktop app's tabs and rules, as far as the server can change them while you play. It works only on your own XI: Forever Offline world on this PC, never over a network connection. The [in-game README](ingame/README.md) shows every tab.
 
+**What stays in the desktop app.** Some changes can't be made while the character is logged in, so only the app does them: name, race, face and size; levels of jobs other than the current one, and locking a job; single merit upgrades; the delivery box row by row and mailing gil; closing warps and locking attachments; undoing a quest that unlocked a job; sending a character home; and backups. The in-game editor lists these in its own **Desktop app only** tab; the [in-game README](ingame/README.md#what-only-the-desktop-app-does) says why for each.
+
 ![The in-game editor: the Jobs tab, with changes waiting in Pending changes](docs/ingame/01-jobs-and-pending-changes.png)
 
 **Installing it with the app** (one button):

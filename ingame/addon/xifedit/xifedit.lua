@@ -2427,11 +2427,13 @@ local DESKTOP_ONLY = {
     { 'Job levels other than your main job, and locking a job again',
       'The server changes the level of the job you are on. Change jobs at your Mog House to set another one.' },
     { 'Single merit upgrades', 'Set unspent merit points under Points & unlocks, then spend them at a moogle.' },
-    { 'The delivery box, one row at a time, and mailing gil',
+    { 'The delivery box, one row at a time, mailing gil, and repairing its numbering',
       'Collect all and mailing items work here (Bags, and Items & Gil).' },
     { 'Closing warps and locking automaton attachments', 'They open here, but only the desktop app takes them back.' },
     { 'Taking back a quest that unlocked a job or support jobs', 'That would lock the job again.' },
-    { 'Backups', 'The desktop app keeps one before every save, and puts them back.' },
+    { 'Sending the character to its home point', 'For a character stuck where it can\'t move. Here, warp home the usual way.' },
+    { 'Backups', 'The desktop app keeps one before every save, and puts them back. This window makes none: back up ' ..
+      'with the desktop app or the launcher before big changes.' },
 };
 
 local function desktopTab()
@@ -2600,6 +2602,13 @@ end
 -------------------------------------------------------------------------------- events
 ashita.events.register('load', 'xifedit_load', function ()
     checkLocal();
+    -- one line in the chat log, so a player whose add-on loads with the game knows how to open it
+    if S.isLocal then
+        print('[xifedit] Character Editor v' .. addon.version .. ' loaded. Type /xifedit to open it.');
+    else
+        print('[xifedit] Character Editor v' .. addon.version .. ' loaded, but it works only on your own XI: Forever ' ..
+              'Offline world on this PC. Type /xifedit for why.');
+    end
 end);
 
 ashita.events.register('command', 'xifedit_command', function (e)

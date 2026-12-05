@@ -1176,11 +1176,11 @@ const TABS = {
       const installed = g.installed.server || g.installed.addon;
       const label = !installed ? "Install the add-on" : g.current ? "Install again" : `Update to v${esc(g.bundled.addon)}`;
       const after = [
-        g.map_running ? "<b>Restart the world</b> for the server half: STOP in the launcher, then PLAY. (The world loads it when it starts.)"
-          : "The world picks up the server half the next time it starts (PLAY in the launcher).",
-        g.autoload ? "The add-on loads with the game. If the game is open now, type <code>/addon load xifedit</code> (or <code>/addon reload xifedit</code> after an update)."
-          : "In the game, type <code>/addon load xifedit</code> to load it.",
-        "Then <code>/xifedit</code> opens it.",
+        g.map_running ? "<b>Restart the world</b>: STOP in the launcher, then PLAY. The world loads the server half only when it starts."
+          : "<b>Start the world</b> with PLAY in the launcher. It loads the server half when it starts.",
+        g.autoload ? "<b>The add-on loads by itself</b> when the game starts, and says so in the chat log. Game already open? Type <code>/addon load xifedit</code> once (<code>/addon reload xifedit</code> after an update)."
+          : "<b>Load the add-on</b>: in the game, type <code>/addon load xifedit</code>. You'll need to do that each time the game starts; tick \"Load it with the game\" and press the button again to have it load by itself.",
+        "<b>Type <code>/xifedit</code></b> in the chat line to open the editor window. The same command closes it.",
       ];
       return `<h2>In-game add-on</h2>
         <p>The same editor inside the game: an Ashita window (<code>/xifedit</code>) with its own tabs, that changes your character
@@ -1201,7 +1201,7 @@ const TABS = {
           <p class="muted small">Puts <code>${esc(g.server_file)}</code> and <code>${esc(g.addon_folder)}</code> in place${g.script ? `, and with
             "Load it with the game" one line, <code>/addon load xifedit</code>, in Ashita's startup script (${esc(g.script)}); the launcher's Addons tab
             shows it as on and can turn it off` : ""}. Nothing else changes.</p></div>
-        ${installed ? `<div class="card"><h3>After installing</h3><ol>${after.map((x) => `<li>${x}</li>`).join("")}</ol></div>` : ""}
+        ${installed ? `<div class="card"><h3>Opening it in the game</h3><ol class="steps">${after.map((x) => `<li>${x}</li>`).join("")}</ol></div>` : ""}
         <p class="muted small">By hand instead: copy <code>ingame\\server\\xifedit.lua</code> into <code>server\\modules\\custom\\late\\</code> and the
           <code>ingame\\addon\\xifedit</code> folder into <code>Ashita\\addons\\</code>, restart the world, then <code>/addon load xifedit</code> in the game.</p>`;
     },
@@ -1213,7 +1213,8 @@ const TABS = {
       };
       $("#igAuto", p) && ($("#igAuto", p).onchange = (e) => { S.ui.igAuto = e.target.checked; });
       $("#igInstall", p) && ($("#igInstall", p).onclick = () => run({ action: "install", autoload: S.ui.igAuto !== false },
-        S.ui.ingame.map_running ? "Installed. Restart the world (STOP, then PLAY) so it loads the server half." : "Installed."));
+        (S.ui.ingame.map_running ? "Installed. Restart the world (STOP, then PLAY), then type <b>/xifedit</b> in the game."
+          : "Installed. Start the world, then type <b>/xifedit</b> in the game.") + " The steps are under \"Opening it in the game\"."));
       $("#igRemove", p) && ($("#igRemove", p).onclick = async () => {
         if (!await ask("Take the in-game add-on out of the XI Forever Offline folder (both halves and its startup line)?", "Remove")) return;
         run({ action: "uninstall" }, "Removed. The world drops the server half when it next starts.");

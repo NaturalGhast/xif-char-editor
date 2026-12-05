@@ -12,7 +12,8 @@ class Service:
         self.db = Database(kit, port=port, backup_dir=backup_dir)
         self.rules = R.Rules(self.db.cfg.get("server_dir") or kit + r"\server")
         self._catalog = None
-        self.addon = ingame.Install(kit, self.db.cfg.get("server_dir") or kit + r"\server")
+        cfg = self.db.cfg                     # the launcher's config.json: where it keeps the server and Ashita
+        self.addon = ingame.Install(kit, cfg.get("server_dir"), cfg.get("ashita_dir"), cfg.get("ashita_boot"))
         self.lock = threading.Lock()          # one write at a time
 
     # -- plumbing --

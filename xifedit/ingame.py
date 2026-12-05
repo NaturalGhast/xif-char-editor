@@ -46,10 +46,12 @@ def _version(path, rx):
 
 
 class Install:
-    def __init__(self, kit, server_dir=None, source=None):
+    def __init__(self, kit, server_dir=None, ashita_dir=None, boot_name=None, source=None):
+        """server_dir, ashita_dir, boot_name: from the launcher's config.json (server_dir, ashita_dir, ashita_boot)."""
         self.kit = kit
         self.server_dir = server_dir or os.path.join(kit, "server")
-        self.ashita = os.path.join(kit, "Ashita")
+        self.ashita = ashita_dir or os.path.join(kit, "Ashita")
+        self.boot_inis = ((os.path.basename(boot_name),) if boot_name else ()) + BOOT_INIS
         src = source or bundled_dir()
         self.src_server = os.path.join(src, "server", f"{NAME}.lua")
         self.src_addon = os.path.join(src, "addon", NAME)
@@ -60,7 +62,7 @@ class Install:
     def script_path(self):
         """The Ashita script the game runs at start: the boot .ini's script key, else the launcher's script."""
         folder = os.path.join(self.ashita, "scripts")
-        for ini in BOOT_INIS:
+        for ini in self.boot_inis:
             text = _read(os.path.join(self.ashita, "config", "boot", ini))
             if text is None:
                 continue

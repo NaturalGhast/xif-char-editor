@@ -114,3 +114,4 @@ button.bypass { margin-top: 4px; border-color: var(--warn); color: #ffd9a0; back
 button.on { border-color: var(--accent); color: var(--accent); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 22px; margin: 6px 0 12px; }
 #panel code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px; word-break: break-all; }
+.steps li { margin: 6px 0; line-height: 1.5; }

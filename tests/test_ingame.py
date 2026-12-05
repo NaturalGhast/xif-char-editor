@@ -706,7 +706,8 @@ class AddonTests(unittest.TestCase):
         lua.globals().CMDLINE = command_line
         lua.execute("""
             addon = {}
-            sent, typed, handlers = {}, {}, {}
+            sent, typed, handlers, printed = {}, {}, {}, {}
+            print = function(s) printed[#printed + 1] = s end
             package.loaded['common'] = true
             package.loaded['imgui'] = setmetatable({}, { __index = function() return function() return false end end })
             package.loaded['ffi'] = {
@@ -736,6 +737,13 @@ class AddonTests(unittest.TestCase):
         lua.execute("e = { command = '/xifedit', blocked = false }; fire('command', e)")
         lua.execute("os.clock = function() return 1e9 end; fire('d3d_present')")   # long after: the typed fallback is due
         return list(lua.globals().sent.values()), list(lua.globals().typed.values())
+
+    def test_loading_says_how_to_open_it(self):
+        local = list(self.load_addon('xiloader.exe --server 127.0.0.1').globals().printed.values())
+        self.assertEqual(len(local), 1)
+        self.assertIn("Type /xifedit to open it.", local[0])
+        remote = list(self.load_addon('xiloader.exe --server 10.0.0.5').globals().printed.values())
+        self.assertIn("works only on your own XI: Forever Offline world on this PC", remote[0])
 
     def test_local_game_says_hello(self):
         for cmd in ('xiloader.exe --server 127.0.0.1 --user a --pass b', 'xiloader.exe --server=localhost',

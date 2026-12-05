@@ -160,6 +160,27 @@ class InstallTests(unittest.TestCase):
             inst.install()
         self.assertEqual(os.listdir(other), [])
 
+    def test_folders_from_the_launchers_config(self):
+        """Ashita and the server where the launcher's config.json puts them, with its own boot file."""
+        ashita = os.path.join(self.kit, "Games", "Ashita4")
+        server = os.path.join(self.kit, "srv", "topaz")
+        for d in (("scripts",), ("config", "boot")):
+            os.makedirs(os.path.join(ashita, *d))
+        os.makedirs(server)
+        with open(os.path.join(ashita, "config", "boot", "mine.ini"), "w", encoding="utf-8") as handle:
+            handle.write("[ashita.boot]\nscript = mine.txt\n")
+        mine = os.path.join(ashita, "scripts", "mine.txt")
+        with open(mine, "w", encoding="utf-8") as handle:
+            handle.write("/load addons\n")
+        inst = Install(self.kit, server, ashita, "mine.ini")
+        inst.install()
+        self.assertTrue(os.path.isfile(os.path.join(server, "modules", "custom", "late", "xifedit.lua")))
+        self.assertTrue(os.path.isfile(os.path.join(ashita, "addons", "xifedit", "xifedit.lua")))
+        self.assertEqual(inst.status()["script"], "mine.txt")
+        self.assertIn("/addon load xifedit", self.read(mine))
+        self.assertEqual(self.read(self.script), self.SCRIPT)                 # the default place is left alone
+        self.assertFalse(os.path.exists(os.path.join(self.kit, "Ashita", "addons", "xifedit")))
+
 
 if __name__ == "__main__":
     unittest.main()

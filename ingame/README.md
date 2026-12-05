@@ -1,6 +1,6 @@
 # XI Forever Character Editor, in the game
 
-The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. Version 2.0.0 has the desktop app's editing, tab for tab, as far as the server can change it while you play. It comes with the desktop app, whose **In-game add-on** tab installs it with one button: see [Install](#install).
+The character editor as a window inside the game, for **XI: Forever Offline only, on your own world on this PC**. Version 2.0.0 has the desktop app's editing, tab for tab, as far as the server can change it while you play ([what it can't do](#what-only-the-desktop-app-does)). It comes with the desktop app, whose **In-game add-on** tab installs it with one button: see [Install](#install).
 
 ![The in-game editor: the Jobs tab, with changes waiting in Pending changes](../docs/ingame/01-jobs-and-pending-changes.png)
 
@@ -13,11 +13,28 @@ The character editor as a window inside the game, for **XI: Forever Offline only
 - **Nation & missions:** allegiance, the missions done in each log (with their titles and nation rank), and fame.
 - **Key items & titles:** give or take key items; earn titles and pick the one shown.
 - **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals, Home Points, Survival Guides) and automaton attachments.
-- **Desktop app only:** what the server can't change while you play, and so only the desktop app does: name, race, face and size; other jobs' levels and locking a job again; single merit upgrades; one delivery at a time and mailing gil; closing warps and locking attachments; taking back a quest that unlocked a job; backups.
+- **Desktop app only:** a list of what the in-game editor can't do, inside the game itself (see [below](#what-only-the-desktop-app-does)).
 
 The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, with the desktop app's rules, and an error stops the rest so you can fix it or take it off. When a change breaks a game rule that the desktop app lets you bypass (a second Rare item, a job unlocked without its quest...), it waits with a **Bypass** button. Level edits are refused in a fight and while your level is synced or restricted.
 
 The window reads the world's own lists from the `server` folder next to Ashita (items, spells, quests, key items, titles), so names match the world you play.
+
+## What only the desktop app does
+
+Some changes can't be made while the character is logged in, so the in-game editor leaves them to the [desktop app](../README.md). Make these with the character logged out, and with the world stopped (STOP in the launcher), since the app doesn't write while the world runs:
+
+| What | Why, and what to do instead |
+|---|---|
+| Name, race, face and size | The game reads them only when the character logs in. |
+| Levels of jobs other than the one you're on, and locking a job again | The server changes only the level of your current job. Change jobs at your Mog House to set another job's level in the game. |
+| Single merit upgrades | In the game, set unspent merit points under **Points & unlocks** and spend them at a moogle. |
+| The delivery box row by row (collecting or removing one delivery), mailing gil, repairing the box's numbering | In the game, **Collect all** (Bags) and mailing items (Items & Gil) work. |
+| Closing warps (outposts, runic portals, Home Points, Survival Guides) and locking automaton attachments | The game opens them only; taking them back is the app's. |
+| Setting a quest that unlocked a job or support jobs back to not done | That would lock the job again. |
+| Sending the character to its home point | It's for a character stuck where it can't move. In the game, warp home the usual way. |
+| Backups and restoring them | The app saves one before every Apply. The in-game editor makes no backups, so back up with the app (or the launcher) before big changes. |
+
+While you play, the in-game editor also refuses level and level cap changes in a fight, or while your level is synced or restricted. Chains of Promathia missions and character stats (HP, MP, STR...) aren't edited by either one.
 
 ## Screenshots
 
