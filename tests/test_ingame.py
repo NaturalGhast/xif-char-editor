@@ -62,7 +62,12 @@ class ServerModuleTests(unittest.TestCase):
                    quest = { id = { jeuno = { IN_DEFIANT_CHALLENGE = 128, ATOP_THE_HIGHEST_MOUNTAINS = 129,
                        WHENCE_BLOWS_THE_WIND = 130, RIDING_ON_THE_CLOUDS = 131, SHATTERING_STARS = 132 },
                        ahtUrhgan = { THE_BEAST_WITHIN = 40, BREAKING_THE_BONDS_OF_FATE = 41 },
-                       bastok = { ACHIEVING_TRUE_POWER = 85 } } } }
+                       bastok = { ACHIEVING_TRUE_POWER = 85, BLADE_OF_DARKNESS = 73 },
+                       sandoria = { A_KNIGHTS_TEST = 60 }, windurst = { I_CAN_HEAR_A_RAINBOW = 50 },
+                       otherAreas = { ELDER_MEMORIES = 20, THE_OLD_LADY = 21 } } } }
+            xi.keyItem = { JOB_GESTURE_PALADIN = 1744, JOB_GESTURE_SUMMONER = 1752, JOB_GESTURE_DARK_KNIGHT = 1745 }
+            xi.title = { TRIED_AND_TESTED_KNIGHT = 209, RAINBOW_WEAVER = 300, DARK_SIDER = 210 }
+            xi.magic = { spell = { CARBUNCLE = 296 } }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
             coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
@@ -110,6 +115,20 @@ class ServerModuleTests(unittest.TestCase):
                 function p:getFreeSlotsCount(bag) if bag and bag ~= 0 then return self.bagFree[bag] end return self.free end
                 function p:inMogHouse() return self.mog end
                 p.stored = {}                                   -- [bag .. ':' .. slot] = { id, qty }
+                p.unlocked, p.sub, p.kis, p.titles, p.spells = { [0] = true }, 5, {}, {}, {}
+                function p:hasJob(j) return j <= 6 and j > 0 or self.unlocked[j] == true end
+                function p:unlockJob(j) self.unlocked[j] = true end
+                function p:getSubJob() return self.sub end
+                function p:changeJob(j) self.main = j; self.levels[j] = self.levels[j] or 0 end
+                function p:changesJob(j) self.sub = j end
+                function p:getNation() return 0 end
+                function p:hasKeyItem(k) return self.kis[k] == true end
+                function p:addKeyItem(k) self.kis[k] = true end
+                function p:addTitle(t) self.titles[t] = true end
+                function p:hasSpell(sp) return self.spells[sp] == true end
+                function p:addSpell(sp) self.spells[sp] = true end
+                function p:getAutomatonName() return 'x' end
+                function p:getPet() return nil end
                 function p:getStorageItem(bag, slot)
                     local s = self.stored[bag .. ':' .. slot]
                     if not s then return nil end
@@ -151,6 +170,7 @@ class ServerModuleTests(unittest.TestCase):
         self.assertEqual(self.run_cmd("hello"), ["xifedit:hello|0.5|private"])
         said = self.run_cmd("state", coop="return { hosting = false, world = 'w' }")
         self.assertEqual(said, ["xifedit:char|Adventurer|BLM|37|RDM|18|12345|50", "xifedit:jobs|BLM=37,RDM=18",
+                                "xifedit:unlocked|WAR,MNK,WHM,BLM,RDM,THF|1|WAR,MNK,WHM,BLM,RDM,THF,PLD,DRK,BST,BRD,RNG,SAM,NIN,DRG,SMN",
                                 "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
 
     # ---- the edits
@@ -200,12 +220,12 @@ class ServerModuleTests(unittest.TestCase):
 
     def test_cap_raise_needs_a_job_at_the_old_cap(self):
         p = self.player()
-        self.assertTrue(self.run_cmd("cap 55", player=p)[0].startswith("xifedit:error|Breaking the limit to 55 needs a job at level 50"))
+        self.assertTrue(self.run_cmd("cap 55", player=p)[0].startswith("xifedit:need|Breaking the limit to 55 needs a job at level 50"))
         p.levels[4] = 50
         self.assertEqual(self.run_cmd("cap 55", player=p)[0], "xifedit:done|Level cap 50 -> 55 (Limit Break quests done: 1).")
         said = self.run_cmd("cap 65", player=p)       # needs a job at 60; the highest is 50
-        self.assertTrue(said[0].startswith("xifedit:error|Breaking the limit to 65 needs a job at level 60"))
-        self.assertEqual(said[1], "xifedit:more|instead: the cap follows it.")        # the game shows 150 characters of a line
+        self.assertTrue(said[0].startswith("xifedit:need|Breaking the limit to 65 needs a job at level 60"))
+        self.assertEqual(said[1], "xifedit:more|instead: the cap follows it. Bypass the requirement to do it anyway.")        # the game shows 150 characters of a line
         self.assertEqual(p.cap, 55)
         self.assertTrue(self.run_cmd("cap 52", player=p)[0].startswith("xifedit:error|The level cap can be 50, 55"))
 
@@ -239,7 +259,7 @@ class ServerModuleTests(unittest.TestCase):
 
     def test_give_rare_only_one(self):
         p = self.player()
-        self.assertTrue(self.run_cmd("give 9091 2", player=p)[0].startswith("xifedit:error|broken lu shangs fishing rod +1 is Rare"))
+        self.assertTrue(self.run_cmd("give 9091 2", player=p)[0].startswith("xifedit:need|broken lu shangs fishing rod +1 is Rare"))
         said = self.run_cmd("give 9091 1", player=p)
         self.assertEqual(said[0], "xifedit:done|1 x broken lu shangs fishing rod +1 put in the inventory. "
                                   "It is Ex: it can't be traded away again.")
@@ -288,6 +308,44 @@ class ServerModuleTests(unittest.TestCase):
         p.equipped = self.lua.table_from({1: 5, 2: 3})
         self.assertIn("equipped: take it off first", self.run_cmd("remove 5 3 4112", player=p)[0])
         self.assertIsNone(p.deleted)
+
+    def test_unlock_a_job_as_its_quest_would(self):
+        p = self.player()
+        said = self.run_cmd("unlock PLD", player=p)                       # the highest job is 37: past 30
+        self.assertEqual(said[0], "xifedit:done|PLD unlocked. Its quest flagged complete. Its gesture key item given.")
+        self.assertTrue(p.unlocked[7] and p.kis[1744] and p.titles[209] and p.quests["0:60"])
+        self.assertEqual(self.run_cmd("unlock WAR", player=p)[0], "xifedit:done|WAR is a starting job: every character has it.")
+        self.assertTrue(self.run_cmd("unlock BLU", player=p)[0].startswith("xifedit:error|BLU is not in this world's era"))
+        self.run_cmd("unlock SMN", player=p)
+        self.assertTrue(p.spells[296])                                     # Carbuncle, as the quest gives it
+
+    def test_advanced_job_needs_a_job_at_30_unless_bypassed(self):
+        p = self.player()
+        p.levels[4], p.levels[5] = 20, 18
+        said = self.run_cmd("unlock DRK", player=p)
+        self.assertTrue(said[0].startswith("xifedit:need|Unlocking DRK needs another job at level 30"), said[0])
+        self.assertIsNone(p.unlocked[8])
+        self.assertTrue(self.run_cmd("unlock DRK force", player=p)[0].startswith("xifedit:done|DRK unlocked."))
+        self.assertTrue(p.unlocked[8])
+
+    def test_main_and_support_job(self):
+        p = self.player()
+        said = self.run_cmd("main RDM", player=p)                       # RDM was the support job
+        self.assertEqual(said[0], "xifedit:done|Main job BLM -> RDM. Support job cleared (it was the new main job).")
+        self.assertEqual((p.main, p.sub), (5, 0))
+        self.assertEqual(self.run_cmd("sub BLM", player=p)[0], "xifedit:done|Support job - -> BLM.")
+        self.assertEqual(p.sub, 4)
+        self.assertEqual(self.run_cmd("sub RDM", player=p)[0], "xifedit:error|The support job can't be the main job.")
+        self.assertEqual(self.run_cmd("sub none", player=p)[0], "xifedit:done|Support job BLM removed.")
+        p.engaged = True
+        self.assertEqual(self.run_cmd("main WAR", player=p)[0], "xifedit:error|Not in the middle of a fight.")
+
+    def test_bypass_the_rare_rule(self):
+        p = self.player()
+        self.run_cmd("give 9091 1", player=p)
+        self.assertTrue(self.run_cmd("give 9091 1", player=p)[0].startswith("xifedit:need|"))
+        self.assertTrue(self.run_cmd("give 9091 1 0 force", player=p)[0].startswith("xifedit:done|1 x broken"))
+        self.assertEqual(p.bag[9091], 2)
 
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
@@ -524,6 +582,30 @@ class AddonTests(unittest.TestCase):
         self.assertIn("   Potion x 3", drawn)
         lua.execute("frame({ 'Remove##xifedit_rm5_2' }); frame({ 'Apply' })")
         self.assertEqual(self.sent(lua)[-1], "!xifedit remove 5 2 4112")
+
+    def test_jobs_tab_unlock_main_and_support(self):
+        lua = self.window()
+        lua.execute("hear({ 'unlocked|WAR,MNK,WHM,BLM,RDM,THF|0|WAR,MNK,WHM,BLM,RDM,THF,PLD,DRK' }); state(); frame({ 'Jobs' })")
+        lua.execute("frame({ 'Unlock##xifedit_unlPLD', 'Main##xifedit_mainWHM', 'Support##xifedit_supRDM' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("1. Main job BLM -> WHM", drawn)                  # top to bottom, as the rows are
+        self.assertIn("2. Support job - -> RDM", drawn)
+        self.assertIn("3. Unlock PLD (Paladin)", drawn)
+        self.assertIn("Support jobs unlocked first.", drawn)
+        self.assertIn("not in this era", drawn)                          # BLU and later
+        lua.execute("frame({ 'Unlock##xifedit_subjob' }); frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit main WHM")
+        lua.execute("hear({ 'done|Main job BLM -> WHM.' }); state()")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit sub RDM")
+
+    def test_bypass_a_requirement(self):
+        lua = self.window()
+        lua.execute("frame({ 'Jobs' }); frame({ 'Unlock##xifedit_unlDRK' }); frame({ 'Apply' })")
+        lua.execute("hear({ 'need|Unlocking DRK needs another job at level 30 first.', 'more|Bypass the requirement to do it anyway.' }); state()")
+        lua.execute("frame({ 'Bypass' }); frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit unlock DRK force")
+        lua.execute("hear({ 'done|DRK unlocked.' }); state(); frame()")
+        self.assertIn("DRK unlocked.", list(lua.globals().drawn.values()))
 
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()

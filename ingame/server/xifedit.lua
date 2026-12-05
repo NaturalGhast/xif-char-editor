@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.5'
+local VERSION = '0.6'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -168,22 +168,6 @@ local function highestJobLevel(player)
 end
 
 -- ---------------------------------------------------------------------------------------------- the state
-local function sendState(player)
-    line(player, string.format('char|%s|%s|%d|%s|%d|%d|%d', player:getName(),
-        JOBS[player:getMainJob()] or '?', player:getMainLvl(), JOBS[player:getSubJob()] or '-', player:getSubLvl(),
-        player:getGil(), player:getLevelCap()))
-    local parts = {}
-    for id, abbr in ipairs(JOBS) do
-        local level = player:getJobLevel(id) or 0
-        if level > 0 then
-            parts[#parts + 1] = abbr .. '=' .. level
-        end
-    end
-
-    line(player, 'jobs|' .. table.concat(parts, ','))
-    line(player, 'rules|' .. maxLevel() .. '|' .. table.concat(capSteps(), ',') .. '|' .. GIL_MAX)
-    line(player, 'end|state')
-end
 
 -- ---------------------------------------------------------------------------------------------- the edits
 -- Each returns what it did (a sentence for the window), or nil and why not. Like the desktop editor, they keep the
@@ -234,6 +218,324 @@ local function lowerCap(player, target)
     player:setLevelCap(target)
 end
 
+local edits = {}
+
+-- A requirement the game itself checks (a job at the old cap before a Limit Break, a job at 30 before an advanced
+-- job, one of a Rare item): refused with "need|..." unless the change came with "force", the Bypass button.
+local bypassing = false
+local NEED = {}                       -- the marker an edit returns as its third value for such a refusal
+
+local function need(text)
+    return nil, text .. ' Bypass the requirement to do it anyway.', NEED
+end
+
+-- ---------------------------------------------------------------------------------------------- jobs
+-- The quest that unlocks each advanced job, with the gesture key item and title it gives (and SMN's Carbuncle), as
+-- the desktop editor flags them. Log names as xi.quest.id has them.
+local JOB_UNLOCK = {
+    [7] = { 'sandoria', 'A_KNIGHTS_TEST', 'JOB_GESTURE_PALADIN', 'TRIED_AND_TESTED_KNIGHT' },
+    [8] = { 'bastok', 'BLADE_OF_DARKNESS', 'JOB_GESTURE_DARK_KNIGHT', 'DARK_SIDER' },
+    [9] = { 'jeuno', 'PATH_OF_THE_BEASTMASTER', 'JOB_GESTURE_BEASTMASTER', 'ANIMAL_TRAINER' },
+    [10] = { 'jeuno', 'PATH_OF_THE_BARD', 'JOB_GESTURE_BARD', 'WANDERING_MINSTREL' },
+    [11] = { 'windurst', 'THE_FANGED_ONE', 'JOB_GESTURE_RANGER', 'THE_FANGED_ONE' },
+    [12] = { 'outlands', 'FORGE_YOUR_DESTINY', 'JOB_GESTURE_SAMURAI', 'BUSHIDO_BLADE' },
+    [13] = { 'bastok', 'AYAME_AND_KAEDE', 'JOB_GESTURE_NINJA', 'SHADOW_WALKER' },
+    [14] = { 'sandoria', 'THE_HOLY_CREST', 'JOB_GESTURE_DRAGOON', 'HEIR_TO_THE_HOLY_CREST' },
+    [15] = { 'windurst', 'I_CAN_HEAR_A_RAINBOW', 'JOB_GESTURE_SUMMONER', 'RAINBOW_WEAVER', 'CARBUNCLE' },
+    [16] = { 'ahtUrhgan', 'AN_EMPTY_VESSEL', 'JOB_GESTURE_BLUE_MAGE', 'BEARER_OF_THE_MARK_OF_ZAHAK' },
+    [17] = { 'ahtUrhgan', 'LUCK_OF_THE_DRAW', 'JOB_GESTURE_CORSAIR', 'SEAGULL_PHRATRIE_CREW_MEMBER' },
+    [18] = { 'ahtUrhgan', 'NO_STRINGS_ATTACHED', 'JOB_GESTURE_PUPPETMASTER', 'PROUD_AUTOMATON_OWNER' },
+}
+local LOG_ID = { sandoria = 0, bastok = 1, windurst = 2, jeuno = 3, otherAreas = 4, outlands = 5, ahtUrhgan = 6,
+                 crystalWar = 7, abyssea = 8, adoulin = 9, coalition = 10 }
+local JOB_ERA = { [16] = 'TOAU', [17] = 'TOAU', [18] = 'TOAU', [19] = 'WOTG', [20] = 'WOTG', [21] = 'SOA', [22] = 'SOA' }
+local SUBJOB_QUESTS = { { 'otherAreas', 'ELDER_MEMORIES' }, { 'otherAreas', 'THE_OLD_LADY' } }
+
+local function jobId(word)
+    local n = tonumber(word)
+    if n then
+        return JOBS[n] and n or nil
+    end
+
+    word = string.upper(tostring(word or ''))
+    for id, abbr in ipairs(JOBS) do
+        if abbr == word then
+            return id
+        end
+    end
+
+    return nil
+end
+
+local function jobInEra(job)
+    local era = JOB_ERA[job]
+    if era == nil then
+        return true
+    end
+
+    local on = setting('ENABLE_' .. era, 0)
+    return on ~= 0
+end
+
+local function hasJob(player, job)
+    if job >= 1 and job <= 6 then
+        return true
+    end
+
+    local ok, has = pcall(function() return player:hasJob(job) end)
+    if ok and type(has) == 'boolean' then
+        return has
+    end
+
+    return (player:getJobLevel(job) or 0) > 0
+end
+
+local function subjobUnlocked(player)
+    local ok, has = pcall(function() return player:hasJob(0) end)
+    if ok and type(has) == 'boolean' then
+        return has
+    end
+
+    return player:getSubJob() ~= 0
+end
+
+local function flagQuest(player, logName, quest)
+    local log = LOG_ID[logName]
+    local ids = xi.quest and xi.quest.id and xi.quest.id[logName]
+    local id = ids and ids[quest]
+    if log and id and not player:hasCompletedQuest(log, id) then
+        player:completeQuest(log, id)
+        return true
+    end
+
+    return false
+end
+
+local function topLevelExcept(player, except)
+    local top = 0
+    for id = 1, #JOBS do
+        if id ~= except then
+            top = math.max(top, player:getJobLevel(id) or 0)
+        end
+    end
+
+    return top
+end
+
+-- unlocks a job as its quest would; returns what it did (a list), or nil and why not
+local function unlockJob(player, job, why)
+    if hasJob(player, job) then
+        return {}
+    end
+
+    local need = setting('ADVANCED_JOB_LEVEL', 30)
+    if topLevelExcept(player, job) < need and not bypassing then
+        return nil, 'Unlocking ' .. JOBS[job] .. ' needs another job at level ' .. need .. ' first (its quest can\'t ' ..
+            'be started before then).', NEED
+    end
+
+    player:unlockJob(job)
+    local did = { JOBS[job] .. ' unlocked' .. (why or '') .. '.' }
+    local u = JOB_UNLOCK[job]
+    if u then
+        if flagQuest(player, u[1], u[2]) then
+            did[#did + 1] = 'Its quest flagged complete.'
+        end
+
+        local ki = xi.keyItem and xi.keyItem[u[3]]
+        if ki and not player:hasKeyItem(ki) then
+            player:addKeyItem(ki)
+            did[#did + 1] = 'Its gesture key item given.'
+        end
+
+        local title = xi.title and xi.title[u[4]]
+        if title then
+            pcall(function() player:addTitle(title) end)
+        end
+
+        local spell = u[5] and xi.magic and xi.magic.spell and xi.magic.spell[u[5]]
+        if spell and not player:hasSpell(spell) then
+            player:addSpell(spell, true, true)
+            did[#did + 1] = 'Carbuncle learned.'
+        end
+    end
+
+    return did
+end
+
+local function unlockSubjob(player)
+    if subjobUnlocked(player) then
+        return {}
+    end
+
+    local need = setting('SUBJOB_QUEST_LEVEL', 18)
+    if highestJobLevel(player) < need and not bypassing then
+        return nil, 'The support job quest needs a job at level ' .. need .. ' first.', NEED
+    end
+
+    player:unlockJob(0)
+    local quest = player:getNation() == 2 and SUBJOB_QUESTS[2] or SUBJOB_QUESTS[1]
+    flagQuest(player, quest[1], quest[2])
+    return { 'Support jobs unlocked.' }
+end
+
+local function checkJob(word)
+    local job = jobId(word)
+    if job == nil then
+        return nil, 'Unknown job ' .. tostring(word) .. '.'
+    end
+
+    if not jobInEra(job) then
+        return nil, JOBS[job] .. " is not in this world's era."
+    end
+
+    return job
+end
+
+local function notBusy(player)
+    if player:isEngaged() then
+        return 'Not in the middle of a fight.'
+    end
+
+    if levelsAreSynced(player) then
+        return 'Not while your level is synced or restricted.'
+    end
+
+    return nil
+end
+
+local function finish(did)
+    return table.concat(did, ' ')
+end
+
+function edits.unlock(player, word)
+    local job, err = checkJob(word)
+    if not job then
+        return nil, err
+    end
+
+    if job <= 6 then
+        return JOBS[job] .. ' is a starting job: every character has it.'
+    end
+
+    if hasJob(player, job) then
+        return JOBS[job] .. ' is already unlocked.'
+    end
+
+    local did, why, mark = unlockJob(player, job)
+    if not did then
+        return nil, why .. (mark and ' Bypass the requirement to do it anyway.' or ''), mark
+    end
+
+    return finish(did)
+end
+
+function edits.subjob(player)
+    if subjobUnlocked(player) then
+        return 'Support jobs are already unlocked.'
+    end
+
+    local did, why, mark = unlockSubjob(player)
+    if not did then
+        return nil, why .. ' Bypass the requirement to do it anyway.', mark
+    end
+
+    return finish(did)
+end
+
+function edits.main(player, word)
+    local job, err = checkJob(word)
+    if not job then
+        return nil, err
+    end
+
+    local busy = notBusy(player)
+    if busy then
+        return nil, busy
+    end
+
+    if job == player:getMainJob() then
+        return JOBS[job] .. ' is already the main job.'
+    end
+
+    local did, why, mark = unlockJob(player, job, ' (to make it the main job)')
+    if not did then
+        return nil, why .. (mark and ' Bypass the requirement to do it anyway.' or ''), mark
+    end
+
+    local old = JOBS[player:getMainJob()] or '-'
+    if player:getSubJob() == job then
+        player:changesJob(0)
+        did[#did + 1] = 'Support job cleared (it was the new main job).'
+    end
+
+    if job == 18 and xi.petType and xi.petName and player:getAutomatonName() == '' then
+        player:setPetName(xi.petType.AUTOMATON, xi.petName.MK_IV)
+    end
+
+    if player:getPet() then
+        player:despawnPet()
+    end
+
+    player:changeJob(job)
+    if (player:getMainLvl() or 0) < 1 then
+        player:setLevel(1)
+    end
+
+    table.insert(did, 1, 'Main job ' .. old .. ' -> ' .. JOBS[job] .. '.')
+    return finish(did)
+end
+
+function edits.sub(player, word)
+    local busy = notBusy(player)
+    if busy then
+        return nil, busy
+    end
+
+    local w = string.lower(tostring(word or ''))
+    if w == '' or w == 'none' or w == '-' or w == '0' then
+        if player:getSubJob() == 0 then
+            return 'There is no support job.'
+        end
+
+        local old = JOBS[player:getSubJob()]
+        player:changesJob(0)
+        return 'Support job ' .. tostring(old) .. ' removed.'
+    end
+
+    local job, err = checkJob(word)
+    if not job then
+        return nil, err
+    end
+
+    if job == player:getMainJob() then
+        return nil, "The support job can't be the main job."
+    end
+
+    if job == player:getSubJob() then
+        return JOBS[job] .. ' is already the support job.'
+    end
+
+    local did, why, mark = unlockSubjob(player)
+    if not did then
+        return nil, why .. ' Bypass the requirement to do it anyway.', mark
+    end
+
+    local more, why2, mark2 = unlockJob(player, job, ' (to use it as support job)')
+    if not more then
+        return nil, why2 .. (mark2 and ' Bypass the requirement to do it anyway.' or ''), mark2
+    end
+
+    for _, d in ipairs(more) do
+        did[#did + 1] = d
+    end
+
+    local old = JOBS[player:getSubJob()] or '-'
+    player:changesJob(job)
+    table.insert(did, 1, 'Support job ' .. old .. ' -> ' .. JOBS[job] .. '.')
+    return finish(did)
+end
+
 -- ---------------------------------------------------------------------------------------------- items
 -- The server's Lua can't see an item's stack size, so it comes from the world's own item table (sql/item_basic.sql,
 -- read once): id -> { name, type, stack, flags } (type and flags as the file writes them: '@USABLE_TYPE', '@FLAG_EX | ...').
@@ -275,7 +577,6 @@ local function itemLevel(id)
     return ok and tonumber(level) or 0
 end
 
-local edits = {}
 
 -- The bags (xi.inv). The server's Lua can only add an item to the inventory: for another bag the add-on then moves it
 -- there the way the game's own menu does (the client's item-move request), so the game's rules for that bag apply.
@@ -366,9 +667,9 @@ function edits.give(player, id, qty, bag)
         return nil, name .. ' is level ' .. level .. " gear, above this world's level cap (" .. maxLevel() .. ').'
     end
 
-    if hasFlag(item, 'FLAG_RARE') and (qty > 1 or player:hasItem(id)) then
-        return nil, name .. ' is Rare: a character can hold only one' ..
-            (player:hasItem(id) and ', and you already have one.' or '.')
+    if hasFlag(item, 'FLAG_RARE') and (qty > 1 or player:hasItem(id)) and not bypassing then
+        return need(name .. ' is Rare: a character can hold only one' ..
+            (player:hasItem(id) and ', and you already have one.' or '.'))
     end
 
     local why = bagRefusal(player, bag, item)
@@ -549,9 +850,9 @@ function edits.cap(player, cap)
             end
         end
 
-        if highestJobLevel(player) < prev then
-            return nil, 'Breaking the limit to ' .. cap .. ' needs a job at level ' .. prev .. ' first (each Limit ' ..
-                'Break quest is done at the old cap). Raise this job\'s level instead: the cap follows it.'
+        if highestJobLevel(player) < prev and not bypassing then
+            return need('Breaking the limit to ' .. cap .. ' needs a job at level ' .. prev .. ' first (each Limit ' ..
+                'Break quest is done at the old cap). Raise this job\'s level instead: the cap follows it.')
         end
 
         return 'Level cap ' .. old .. ' -> ' .. cap .. raiseCap(player, cap) .. '.'
@@ -579,6 +880,39 @@ function edits.cap(player, cap)
     return 'Level cap ' .. old .. ' -> ' .. cap .. '.' .. note
 end
 
+local function sendState(player)
+    line(player, string.format('char|%s|%s|%d|%s|%d|%d|%d', player:getName(),
+        JOBS[player:getMainJob()] or '?', player:getMainLvl(), JOBS[player:getSubJob()] or '-', player:getSubLvl(),
+        player:getGil(), player:getLevelCap()))
+    local parts = {}
+    for id, abbr in ipairs(JOBS) do
+        local level = player:getJobLevel(id) or 0
+        if level > 0 then
+            parts[#parts + 1] = abbr .. '=' .. level
+        end
+    end
+
+    line(player, 'jobs|' .. table.concat(parts, ','))
+    local unlocked = {}
+    for id, abbr in ipairs(JOBS) do
+        if hasJob(player, id) and jobInEra(id) then
+            unlocked[#unlocked + 1] = abbr
+        end
+    end
+
+    local era = {}
+    for id, abbr in ipairs(JOBS) do
+        if jobInEra(id) then
+            era[#era + 1] = abbr
+        end
+    end
+
+    line(player, 'unlocked|' .. table.concat(unlocked, ',') .. '|' .. (subjobUnlocked(player) and 1 or 0) .. '|' ..
+        table.concat(era, ','))
+    line(player, 'rules|' .. maxLevel() .. '|' .. table.concat(capSteps(), ',') .. '|' .. GIL_MAX)
+    line(player, 'end|state')
+end
+
 local command = {}
 command.cmdprops = { permission = 0, parameters = 'ssssssss' } -- every player, on their own character only
 
@@ -602,7 +936,13 @@ command.onTrigger = function(player, ...)
     elseif action == 'state' then
         sendState(player)
     elseif edits[action] then
+        bypassing = words[#words] == 'force'
+        if bypassing then
+            table.remove(words)
+        end
+
         local ok, did, err, extra = pcall(edits[action], player, (table.unpack or unpack)(words, 2))
+        bypassing = false
         if not ok then
             line(player, 'error|Something went wrong on the server; nothing more was changed.')
             print('[xifedit] ' .. tostring(did))
@@ -612,6 +952,8 @@ command.onTrigger = function(player, ...)
             end
 
             line(player, 'done|' .. did)
+        elseif extra == NEED then
+            line(player, 'need|' .. err)
         else
             line(player, 'error|' .. err)
         end

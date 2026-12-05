@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.6';
+addon.version = '0.7';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -229,13 +229,22 @@ local function apply()
 end
 
 -- the server's answer to the change being applied
-local function opAnswered(ok, text)
+local function opAnswered(ok, text, canBypass)
     local op = S.current;
     if op == nil then
         S.result = { ok = ok, text = text };
         return;
     end
-    op.ok, op.answer = ok, text;
+    op.ok, op.answer, op.bypass = ok, text, canBypass or nil;
+end
+
+-- a change refused for a requirement the game checks (a job at level 30, a Rare item already held): sent again with
+-- "force", the server skips that requirement and nothing else
+local function bypass(op)
+    if S.applying or op.forced then return; end
+    op.action, op.forced = op.action .. ' force', true;
+    op.ok, op.answer, op.bypass = nil, nil, nil;
+    op.title = op.title .. ' (requirement bypassed)';
 end
 
 -- the character arrived after an answer: the next change, or stop
@@ -294,8 +303,16 @@ local function onLine(payload)
             S.moves[#S.moves + 1] = { bag = tonumber(bag), id = tonumber(id), slot = tonumber(slot), qty = tonumber(qty),
                                       since = os.clock() };
         end
-    elseif kind == 'done' or kind == 'error' then
-        opAnswered(kind == 'done', rest);
+    elseif kind == 'unlocked' then
+        local list, sub, era = rest:match('^([^|]*)|(%d)|(.*)$');
+        if list then
+            S.unlocked, S.era = {}, {};
+            for a in list:gmatch('%u+') do S.unlocked[a] = true; end
+            for a in era:gmatch('%u+') do S.era[a] = true; end
+            S.subjobOn = sub == '1';
+        end
+    elseif kind == 'done' or kind == 'error' or kind == 'need' then
+        opAnswered(kind == 'done', rest, kind == 'need');
         S.continues = 'answer';
     elseif kind == 'end' then
         S.status, S.busy = 'Connected', false;
@@ -791,6 +808,16 @@ local JOB_NAMES = {
     { 'GEO', 'Geomancer' }, { 'RUN', 'Rune Fencer' },
 };
 
+-- unlocked jobs and the era's jobs, as the server sent them (an older server sends neither: levels stand in)
+local function hasJob(abbr)
+    if S.unlocked then return S.unlocked[abbr] == true; end
+    return (S.jobs[abbr] or 0) > 0;
+end
+
+local function inEra(abbr)
+    return S.era == nil or S.era[abbr] == true;
+end
+
 local function capFor(level)
     for _, step in ipairs(S.rules.caps) do
         if step >= level then return step; end
@@ -829,30 +856,61 @@ local function jobsTab()
         end
         wrapped('Raising a level past the cap does the Limit Break quests for you. Raising the cap itself needs a job ' ..
             'at the old cap first, as in the game. Experience inside the level resets to 0 when a level changes. Only ' ..
-            'the job you are on can change level here: change jobs in the game to edit another.', C.muted);
+            "the main job's level changes here: make another job the main job (below) to edit its level.", C.muted);
+    end);
+
+    local subOp = queued('subjob');
+    card('##xifedit_subcard', 2, function()
+        local x0, w = cursorX(), avail();
+        txt('Support jobs');
+        same();
+        if S.subjobOn then
+            tag('unlocked', 'sub');
+        else
+            txt('locked', C.muted);
+            if subOp then same(); tag('pending', 'pend'); end
+            atRight(x0, w, buttonW('Unlock'));
+            if button('Unlock##xifedit_subjob', subOp and 'pend' or nil) then
+                if subOp then
+                    unqueue('subjob');
+                else
+                    enqueue({ key = 'subjob', action = 'subjob', title = 'Unlock support jobs',
+                              auto = { 'The support job quest of your nation flagged complete.' },
+                              note = 'Needs a job at level 18 first, as in the game.' });
+                end
+            end
+        end
     end);
 
     local flags = bit.bor(rawget(_G, 'ImGuiTableFlags_RowBg') or 0, rawget(_G, 'ImGuiTableFlags_BordersInnerH') or 0,
                           rawget(_G, 'ImGuiTableFlags_SizingStretchProp') or 0);
-    if imgui.BeginTable('##xifedit_jobs', 2, flags) then
+    local actW = math.max(buttonW('Main') + GAP + buttonW('Support'), textW('not in this era'));
+    if imgui.BeginTable('##xifedit_jobs', 3, flags) then
         local ok, err = pcall(function()
             imgui.TableSetupColumn('JOB', rawget(_G, 'ImGuiTableColumnFlags_WidthStretch') or 0);
-            imgui.TableSetupColumn('LEVEL', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 190);
+            imgui.TableSetupColumn('LEVEL', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 160);
+            imgui.TableSetupColumn('SET', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, actW);
             imgui.TableNextRow();
             imgui.TableNextColumn(); subheading('Job');
             imgui.TableNextColumn(); subheading('Level');
-            local levelOp = queued('level');
+            imgui.TableNextColumn(); subheading('Set as');
+            local levelOp, mainOp, supOp = queued('level'), queued('main'), queued('sub');
             for _, j in ipairs(JOB_NAMES) do
                 local abbr, name = j[1], j[2];
                 local level = S.jobs[abbr] or 0;
                 local isMain, isSub = abbr == c.main, abbr == c.sub;
+                local has, era = hasJob(abbr), inEra(abbr);
+                local unlockOp = queued('unlock:' .. abbr);
                 imgui.TableNextRow();
                 imgui.TableNextColumn();
-                local dim = level == 0 and not isMain;
+                local dim = not has and not isMain;
                 txt(abbr, dim and C.muted or C.text); same(); txt(name, C.muted);
                 if isMain then same(); tag('main', 'main'); end
                 if isSub then same(); tag('support', 'sub'); end
-                if isMain and levelOp then same(); tag('pending', 'pend'); end
+                if (isMain and levelOp) or unlockOp or (mainOp and mainOp.value == abbr)
+                    or (supOp and (supOp.value == abbr or (isSub and supOp.value == 'none'))) then
+                    same(); tag('pending', 'pend');
+                end
                 imgui.TableNextColumn();
                 if isMain then
                     imgui.PushItemWidth(150);
@@ -875,11 +933,60 @@ local function jobsTab()
                 else
                     txt(level > 0 and tostring(level) or '-', C.muted);
                 end
+
+                imgui.TableNextColumn();
+                if not era then
+                    txt('not in this era', C.muted);
+                elseif not has then
+                    if button('Unlock##xifedit_unl' .. abbr, unlockOp and 'pend' or nil) then
+                        if unlockOp then
+                            unqueue('unlock:' .. abbr);
+                        else
+                            enqueue({ key = 'unlock:' .. abbr, action = 'unlock ' .. abbr,
+                                      title = 'Unlock ' .. abbr .. ' (' .. name .. ')',
+                                      auto = { 'Its quest flagged complete; its gesture key item and title given.' },
+                                      note = 'An advanced job needs another job at level 30 first, as in the game.' });
+                        end
+                    end
+                else
+                    local mainPend = mainOp and mainOp.value == abbr;
+                    if button('Main##xifedit_main' .. abbr, isMain and 'on' or (mainPend and 'pend' or nil)) then
+                        if isMain or mainPend then
+                            unqueue('main');
+                        else
+                            enqueue({ key = 'main', value = abbr, action = 'main ' .. abbr,
+                                      title = 'Main job ' .. c.main .. ' -> ' .. abbr,
+                                      auto = isSub and { 'Support job cleared: ' .. abbr .. ' was it.' } or nil });
+                        end
+                    end
+                    same();
+                    local subPend = supOp and supOp.value == abbr;
+                    local offPend = isSub and supOp and supOp.value == 'none';
+                    if isMain then
+                        disabledButton('Support##xifedit_sup' .. abbr);
+                    elseif button('Support##xifedit_sup' .. abbr,
+                            (subPend or offPend) and 'pend' or (isSub and 'on' or nil)) then
+                        if subPend or offPend then
+                            unqueue('sub');
+                        elseif isSub then
+                            enqueue({ key = 'sub', value = 'none', action = 'sub none',
+                                      title = 'Remove the support job ' .. abbr });
+                        else
+                            enqueue({ key = 'sub', value = abbr, action = 'sub ' .. abbr,
+                                      title = 'Support job ' .. c.sub .. ' -> ' .. abbr,
+                                      auto = (not S.subjobOn) and { 'Support jobs unlocked first.' } or nil });
+                        end
+                    end
+                end
             end
         end);
         imgui.EndTable();
         if not ok then error(err, 0); end
     end
+    imgui.Spacing();
+    wrapped('Main and Support change jobs right where you stand, as a Mog House would; a job not unlocked yet is ' ..
+        'unlocked first. Locking a job again, and the levels of jobs other than the main one, change only with the world ' ..
+        'stopped: use the desktop app for those.', C.muted);
 end
 
 local SHOW_MOST = 250;
@@ -1171,6 +1278,9 @@ local function pending()
         end
         if op.note then wrapped(op.note, C.muted); end
         if op.ok == false and op.answer then wrapped(op.answer, C.bad); end
+        if op.ok == false and op.bypass and not S.applying then
+            if button('Bypass##xifedit_byp' .. i, 'pend') then bypass(op); end
+        end
         imgui.Unindent(16);
     end
     imgui.Spacing();
