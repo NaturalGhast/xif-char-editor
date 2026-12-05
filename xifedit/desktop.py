@@ -7,21 +7,20 @@ The world folder (XI Forever Offline, the one with config.json) is found by itse
 last time, the folder the app sits in (or one above it), or <drive>:\\XIForeverOffline. If none fits, the window asks.
 """
 import argparse
-import json
 import os
 import string
 import sys
 import threading
 import traceback
 
-from . import __author__, __version__
+from . import __author__, __version__, appsettings
+from .appsettings import APP_DIR
 from .db import EditorError
 from .server import make_server
 from .service import Service
+from .update import Updater
 
 APP_NAME = "XI Forever Character Editor"
-APP_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "XIForeverCharEditor")
-SETTINGS = os.path.join(APP_DIR, "settings.json")
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 
@@ -32,27 +31,15 @@ def is_kit(path):
                               for p in ("config.json", "launcher_passport.py", os.path.join("server", "scripts")))
 
 
-def _settings():
-    try:
-        with open(SETTINGS, "r", encoding="utf-8") as handle:
-            return json.load(handle)
-    except (OSError, ValueError):
-        return {}
-
-
 def remember_kit(path):
-    os.makedirs(APP_DIR, exist_ok=True)
-    data = _settings()
-    data["kit"] = path
-    with open(SETTINGS, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=1)
+    appsettings.put("kit", path)
 
 
 def find_kit(given=None):
     if given:
         return given if is_kit(given) else None
     here = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]))
-    candidates = [os.environ.get("XIF_KIT"), _settings().get("kit")]
+    candidates = [os.environ.get("XIF_KIT"), appsettings.get("kit")]
     for _ in range(3):                                   # the app's own folder and a few above it
         candidates.append(here)
         here = os.path.dirname(here)
@@ -95,6 +82,12 @@ class App:
         self.service = self.httpd = self.window = None
         self.given = kit
         self.kit = find_kit(kit)
+        self.updater = Updater(appsettings.get, appsettings.put, on_ready=self.quit_for_update, log_dir=APP_DIR)
+
+    def quit_for_update(self):
+        """The update helper waits for this process to end: close the window (the server and database follow)."""
+        if self.window:
+            self.window.destroy()
 
     def choose(self):
         """Folder picker. Returns an error to show, or "" once the editor is open."""
@@ -120,7 +113,7 @@ class App:
             return str(e)
         self.close_server()
         self.service, self.kit = service, kit
-        self.httpd, self.url = make_server(service, 0)
+        self.httpd, self.url = make_server(service, 0, self.updater)
         threading.Thread(target=self.httpd.serve_forever, name="editor-server", daemon=True).start()
         return None
 

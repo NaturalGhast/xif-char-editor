@@ -103,3 +103,6 @@ button.bypass { margin-top: 4px; border-color: var(--warn); color: #ffd9a0; back
 .modal-box { background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 18px 20px; width: min(460px, 92vw); box-shadow: 0 10px 40px rgba(0,0,0,.5); }
 .modal-box p { margin: 0 0 14px; line-height: 1.45; }
 @media (max-width: 1100px) { main { grid-template-columns: 1fr; } nav { flex-direction: row; flex-wrap: wrap; position: static; } aside { position: static; max-height: none; } }
+.banner.update { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #222a3a; border-color: #3b4c6e; }
+.banner.update a { color: #9cc3ff; }
+.banner.hidden { display: none; }

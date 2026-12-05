@@ -20,6 +20,10 @@ Get `XIForeverCharEditor-<version>.zip` from the [Releases page](../../releases/
 
 Windows SmartScreen may warn the first time, since the exe isn't code-signed: click **More info › Run anyway**.
 
+### Updates
+
+From 1.4.0 on, the editor updates itself. When it opens, it asks GitHub for its latest release; if there's a newer one, a bar at the top offers **Update now**. That downloads the release's zip from this page, checks it against the checksum GitHub lists for it, and restarts the editor on the new version a few seconds later (changes not yet applied are lost, so apply them first). The check sends nothing but the editor's name and version. Turn it off, or check by hand, under **Backups › Updates**. If the editor's folder can't be written to (for example under Program Files), download the new zip yourself.
+
 ## Using it
 
 1. In the XI Forever launcher, **STOP** the world if it's running. The editor won't write while the game server runs: the server keeps characters in memory and would overwrite the edit.

@@ -568,3 +568,33 @@ class EditorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UpdateTests(unittest.TestCase):
+    """The update check, against a release file on disk (no network, no database)."""
+
+    def _updater(self, tag, digest="sha256:00"):
+        import json as _json
+        import tempfile as _tempfile
+        from xifedit.update import Updater
+        path = os.path.join(_tempfile.mkdtemp(), "latest.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            _json.dump({"tag_name": tag, "html_url": "https://example.invalid/r",
+                        "assets": [{"name": f"XIForeverCharEditor-{tag.lstrip('v')}.zip", "size": 10, "digest": digest,
+                                    "browser_download_url": "https://example.invalid/z.zip"}]}, handle)
+        u = Updater()
+        u.source = "file:///" + path.replace("\\", "/")
+        return u
+
+    def test_versions(self):
+        from xifedit.update import version_tuple
+        self.assertGreater(version_tuple("v1.10.0"), version_tuple("1.9.9"))
+        self.assertEqual(version_tuple("nonsense"), (0, 0, 0))
+
+    def test_check(self):
+        from xifedit import __version__
+        newer = self._updater("v99.0.0").check()
+        self.assertTrue(newer["newer"])
+        self.assertFalse(newer["can_install"])                   # run from the source, not the packaged app
+        self.assertFalse(self._updater("v" + __version__).check()["newer"])
+        self.assertFalse(self._updater("v0.1.0").check()["newer"])

@@ -346,6 +346,44 @@ async function boot() {
   }
 }
 
+// ---------------------------------------------------------------- updates
+// One look at GitHub's latest release when the editor opens (it can be turned off on the Backups tab).
+async function checkUpdate(force = false) {
+  try { S.update = await api("/api/update" + (force ? "?force=1" : "")); }
+  catch (e) { S.update = { error: e.message }; }
+  drawUpdate();
+  if (S.tab === "backups") render();
+}
+function drawUpdate() {
+  const u = S.update, el = $("#update");
+  if (!u || !u.newer || S.updateLater) { el.className = "banner update hidden"; el.innerHTML = ""; return; }
+  el.className = "banner update";
+  el.innerHTML = `<span><b>Version ${esc(u.latest)} is out</b> (this is ${esc(u.current)}).</span>
+    ${u.can_install ? `<button id="updNow">Update now</button><span class="muted small">downloads ${(u.size / 1048576).toFixed(1)} MB from GitHub, then the editor restarts</span>`
+      : `<span class="muted small">${esc(u.why_not || "")}</span>`}
+    <a href="${esc(u.notes_url)}" target="_blank" rel="noopener">What's new</a><button id="updLater">Later</button>`;
+  $("#updLater").onclick = () => { S.updateLater = true; drawUpdate(); };
+  const now = $("#updNow");
+  if (now) now.onclick = async () => {
+    const n = S.queue.length;
+    if (!await ask(`Update to ${u.latest}? The editor closes and opens again by itself in a few seconds${n ? `; the ${n} change${n > 1 ? "s" : ""} not yet applied will be lost` : ""}.`, "Update now")) return;
+    now.disabled = true; now.textContent = "Downloading…";
+    try {
+      await api("/api/update", { action: "install" });
+      el.innerHTML = `<span><b>Installing ${esc(u.latest)}…</b> The editor closes now and opens again by itself.</span>`;
+    } catch (e) { now.disabled = false; now.textContent = "Update now"; banner(esc(e.message), "bad"); }
+  };
+}
+function updateCard() {
+  const u = S.update || {};
+  const line = u.error ? esc(u.error) : !u.enabled ? "Not checking." : u.newer ? `Version ${esc(u.latest)} is out (see the bar at the top).`
+    : u.latest ? `This is the latest version (${esc(u.current)}).` : "Checking…";
+  return `<div class="card"><h3>Updates</h3>
+    <div class="row"><label><input type="checkbox" id="updAuto" ${u.enabled !== false ? "checked" : ""}> Check for a new version when the editor opens</label>
+      <button id="updCheck">Check now</button></div>
+    <p class="muted small">${line} The check asks GitHub for the editor's latest release, and nothing else; updating downloads it from there and checks it against GitHub's checksum.</p></div>`;
+}
+
 // ---------------------------------------------------------------- tabs
 function render() {
   if (!S.state || !S.catalog) return;
@@ -1056,9 +1094,15 @@ const TABS = {
         <p class="muted small">Every Apply writes one first, in the launcher's own format (folder: ${esc(S.status.backup_dir)}).
           Restoring puts the whole character back as it was then; it needs the world stopped.</p>
         ${s.backups.length ? `<div class="list">${s.backups.map((f) => `<div class="item"><span class="grow">${esc(f)}</span><button data-restore="${esc(f)}" class="danger">Restore</button></div>`).join("")}</div>`
-          : '<p class="muted">No backups yet.</p>'}`;
+          : '<p class="muted">No backups yet.</p>'}
+        ${updateCard()}`;
     },
     bind(p) {
+      $("#updAuto", p).onchange = async (e) => {
+        try { S.update = await api("/api/update", { action: "auto", on: e.target.checked }); S.updateLater = false; drawUpdate(); render(); }
+        catch (err) { banner(esc(err.message), "bad"); }
+      };
+      $("#updCheck", p).onclick = () => { S.updateLater = false; checkUpdate(true); };
       p.querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
         if (!await ask(`Put ${S.state.name} back exactly as saved in ${b.dataset.restore}? Everything since then is replaced.`, "Restore")) return;
         try { await api("/api/restore", { charid: S.charid, file: b.dataset.restore }); banner(`Restored from ${esc(b.dataset.restore)}.`, "ok"); S.queue = []; await loadChars(); await loadState(); queueChanged(); }
@@ -1079,3 +1123,4 @@ $("#applyBtn").onclick = apply;
 $("#clearBtn").onclick = () => { S.queue = []; S.bypass = []; queueChanged(); };
 setInterval(() => loadStatus().then(() => { if (S.queue.length) schedulePlan(); }).catch(() => {}), 15000);
 boot();
+checkUpdate();

@@ -15,17 +15,19 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __author__, __version__
+from . import __author__, __version__, appsettings
 from .character import EditError
 from .db import DEFAULT_KIT, EditorError
 from .service import Service
+from .update import Updater, UpdateError
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 FACE_FILE = re.compile(r"^(Hm|Hf|Em|Ef|Tm|Tf|M|G)[1-8][ab]\.jpg$")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
 
-def make_handler(service, token, port):
+def make_handler(service, token, port, updater=None):
+    updater = updater or Updater()
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -81,6 +83,7 @@ def make_handler(service, token, port):
                 "/api/catalog": lambda: service.catalog(),
                 "/api/state": lambda: service.state(int(q["charid"])),
                 "/api/items": lambda: service.search_items(q.get("q", "")),
+                "/api/update": lambda: updater.check(force=q.get("force") == "1"),
             }
             return self._run(routes.get(url.path))
 
@@ -99,6 +102,8 @@ def make_handler(service, token, port):
                 "/api/restore": lambda: service.restore(int(body["charid"]), str(body["file"])),
                 "/api/start-db": lambda: service.start_db(),
                 "/api/stop-db": lambda: service.stop_db(),
+                "/api/update": lambda: (updater.install() if body.get("action") == "install"
+                                        else updater.set_enabled(bool(body.get("on")))),
             }
             return self._run(routes.get(urlparse(self.path).path))
 
@@ -107,7 +112,7 @@ def make_handler(service, token, port):
                 return self._send(404, {"error": "not found"})
             try:
                 return self._send(200, fn())
-            except (EditorError, EditError) as e:
+            except (EditorError, EditError, UpdateError) as e:
                 return self._send(409, {"error": str(e)})
             except Exception as e:                   # show it on the page, keep the server alive
                 traceback.print_exc()
@@ -116,12 +121,12 @@ def make_handler(service, token, port):
     return Handler
 
 
-def make_server(service, port=0):
+def make_server(service, port=0, updater=None):
     """The editor's server on 127.0.0.1 (port 0 = any free one). Returns (server, page url); serve_forever() runs it."""
     token = secrets.token_urlsafe(24)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), None)
     port = httpd.server_address[1]
-    httpd.RequestHandlerClass = make_handler(service, token, port)
+    httpd.RequestHandlerClass = make_handler(service, token, port, updater)
     return httpd, f"http://127.0.0.1:{port}/"
 
 
@@ -138,7 +143,7 @@ def main(argv=None):
     except EditorError as e:
         print(e)
         return 2
-    httpd, url = make_server(service, args.port)
+    httpd, url = make_server(service, args.port, Updater(appsettings.get, appsettings.put))
     print(f"XI Forever character editor: {url}  (database port {service.db.port}; Ctrl+C to quit)")
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
