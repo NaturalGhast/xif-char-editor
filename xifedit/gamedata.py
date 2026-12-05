@@ -1,0 +1,297 @@
+"""More of the world's rules, read from its server scripts and data files (all read-only).
+
+Weapon skill quests, Home Points, Survival Guides, automaton attachments, missions and their rewards, merits and the
+key item categories. Each reader returns plain data; rules.Rules calls them once.
+"""
+import ast
+import os
+import re
+
+
+def _read(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def _lua_files(folder):
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            if name.endswith(".lua"):
+                yield os.path.join(root, name)
+
+
+def enum_block(text, name):
+    """NAME = number pairs inside `<name> = { ... }` (first match)."""
+    m = re.search(re.escape(name) + r"\s*=\s*\{(.*?)\n\}", text, re.S)
+    return {k: int(v) for k, v in re.findall(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(\d+)", m.group(1), re.M)} if m else {}
+
+
+# ----------------------------------------------------------------- zones and their era
+def zones(scripts):
+    """{ZONE_NAME: id} from enum/zone.codegen.lua."""
+    return enum_block(_read(os.path.join(scripts, "enum", "zone.codegen.lua")), "xi.zone")
+
+
+def zone_era(name, zone_id):
+    """The era switch a zone belongs to (enough for Home Points and Survival Guides)."""
+    if name.endswith("_S"):
+        return "WOTG"
+    if name.startswith("ABYSSEA_"):
+        return "ABYSSEA"
+    if zone_id >= 256:
+        return "SOA"
+    return "BASE"
+
+
+def pretty_zone(name):
+    words = name.replace("_S", " [S]") if name.endswith("_S") else name
+    out = []
+    for w in words.split("_"):
+        lw = w.lower()
+        out.append(lw if lw in ("of", "the", "to") and out else lw[:1].upper() + lw[1:])
+    return " ".join(out).replace("San Doria", "San d'Oria").replace("Delkfutts", "Delkfutt's").replace("Ifrits", "Ifrit's")
+
+
+# ----------------------------------------------------------------- weapon skills
+def weapon_skill_quests(scripts, quest_ids):
+    """[(ws unlock id, WS_NAME, (log, quest id))] for every quest whose script teaches a weapon skill by name
+    (player:addLearnedWeaponskill(xi.wsUnlock.X)). The Mythic ones go through a shared helper: they came with
+    Wings of the Goddess and are left out."""
+    ws = enum_block(_read(os.path.join(scripts, "enum", "ws_unlock.codegen.lua")), "xi.wsUnlock")
+    out = []
+    for path in _lua_files(os.path.join(scripts, "quests")):
+        text = _read(path)
+        learned = re.findall(r"addLearnedWeaponskill\(xi\.wsUnlock\.([A-Z_]+)\)", text)
+        quest = re.search(r"Quest:new\(xi\.questLog\.[A-Z_]+,\s*xi\.quest\.id\.(\w+)\.([A-Z0-9_]+)\)", text)
+        if not learned or not quest or learned[0] not in ws:
+            continue
+        where = quest_ids.get((quest.group(1), quest.group(2)))
+        if where:
+            out.append((ws[learned[0]], learned[0], where))
+    return sorted(out)
+
+
+# ----------------------------------------------------------------- warps
+def home_points(scripts, zone_ids):
+    """[(index, name, zone era)] from globals/homepoint.lua."""
+    out = []
+    for m in re.finditer(r"^\s*\[\s*(\d+)\]\s*=\s*\{.*?xi\.zone\.([A-Z0-9_]+)\s*\}\s*\}\s*,\s*--\s*([^(\n]+)",
+                         _read(os.path.join(scripts, "globals", "homepoint.lua")), re.M):
+        zone = m.group(2)
+        out.append((int(m.group(1)), m.group(3).strip(), zone_era(zone, zone_ids.get(zone, 0))))
+    return sorted(out)
+
+
+def survival_guides(scripts, zone_ids):
+    """[(set, bit, name, zone era)] from globals/teleports/survival_guide_map.lua (hasTeleport(SURVIVAL, bit, set):
+    bit = groupIndex - 1, set = group - 1)."""
+    out = []
+    text = _read(os.path.join(scripts, "globals", "teleports", "survival_guide_map.lua"))
+    for block in re.findall(r"\[\d+\]\s*=\s*\{(.*?)\}", text, re.S):
+        zone = re.search(r"zoneId\s*=\s*xi\.zone\.([A-Z0-9_]+)", block)
+        group = re.search(r"\bgroup\s*=\s*(\d+)", block)
+        index = re.search(r"\bgroupIndex\s*=\s*(\d+)", block)
+        if zone and group and index:
+            name = zone.group(1)
+            out.append((int(group.group(1)) - 1, int(index.group(1)) - 1, pretty_zone(name),
+                        zone_era(name, zone_ids.get(name, 0))))
+    return sorted(set(out))
+
+
+# ----------------------------------------------------------------- automaton attachments
+def attachments(kit):
+    """{item id: (name, came after the era)} from the launcher's own table (launcher_puppet.ATTACH). The bit an
+    attachment takes in char_pet.unlocked_attachments is its id & 0xFF."""
+    text = _read(os.path.join(kit, "launcher_puppet.py"))
+    m = re.search(r"^ATTACH = (\{.*?^\})", text, re.S | re.M)
+    if not m:
+        return {}
+    try:
+        table = ast.literal_eval(m.group(1))
+    except (ValueError, SyntaxError):
+        return {}
+    return {int(k): (str(v[0]), bool(v[3])) for k, v in table.items()}
+
+
+# ----------------------------------------------------------------- missions
+MISSION_LOGS = {0: ("sandoria", "San d'Oria", "BASE"), 1: ("bastok", "Bastok", "BASE"), 2: ("windurst", "Windurst", "BASE"),
+                3: ("zilart", "Rise of the Zilart", "ROTZ"), 4: ("toau", "Treasures of Aht Urhgan", "TOAU")}
+MISSION_FOLDERS = {"sandoria": 0, "bastok": 1, "windurst": 2, "rotz": 3, "toau": 4}
+
+
+def missions(scripts):
+    """{log: [{"id", "name", "number" (as the log shows it), "rank", "title", "key_items"}]} in the order they are
+    played, from scripts/missions/<area>/*.lua (Mission:new and its reward block). Chains of Promathia keeps its
+    progress in sub-steps of a mission instead of a finished flag per mission, so it is left out."""
+    ids = {}
+    text = _read(os.path.join(scripts, "globals", "missions.lua"))
+    for log, (area, _name, _era) in MISSION_LOGS.items():
+        key = {0: "SANDORIA", 1: "BASTOK", 2: "WINDURST", 3: "ZILART", 4: "TOAU"}[log]
+        m = re.search(r"\[xi\.mission\.area\[xi\.mission\.log_id\." + key + r"\]\]\s*=\s*\{(.*?)\n    \}", text, re.S)
+        ids[area] = {k: int(v) for k, v in re.findall(r"^\s*([A-Z][A-Z0-9_]*)\s*=\s*(\d+)", m.group(1), re.M)} if m else {}
+    out = {log: [] for log in MISSION_LOGS}
+    for folder, log in MISSION_FOLDERS.items():
+        area = MISSION_LOGS[log][0]
+        for name in sorted(os.listdir(os.path.join(scripts, "missions", folder)) if os.path.isdir(os.path.join(scripts, "missions", folder)) else []):
+            if not name.endswith(".lua"):
+                continue
+            src = _read(os.path.join(scripts, "missions", folder, name))
+            m = re.search(r"Mission:new\(xi\.mission\.log_id\.[A-Z]+,\s*xi\.mission\.id\.(\w+)\.([A-Z0-9_]+)\)", src)
+            if not m or m.group(1) != area or m.group(2) not in ids[area]:
+                continue
+            reward = re.search(r"mission\.reward\s*=\s*\{(.*?)\n\}", src, re.S)
+            body = reward.group(1) if reward else ""
+            rank = re.search(r"\brank\s*=\s*(\d+)", body) or re.search(r"player:setRank\((\d+)\)", src)
+            title = re.search(r"\btitle\s*=\s*xi\.title\.([A-Z0-9_]+)", body)
+            kis = re.findall(r"xi\.keyItem\.([A-Z0-9_]+)", re.search(r"keyItem\s*=\s*(\{[^}]*\}|xi\.keyItem\.[A-Z0-9_]+)", body).group(1)) \
+                if re.search(r"keyItem\s*=", body) else []
+            number = re.match(r"(\d+(?:_\d+)*)_", name)
+            num = number.group(1).replace("_", "-") if number else ""
+            if log >= 3:
+                num = str(int(num.split("-")[0])) if num else ""
+            pretty = re.sub(r"^\d+(_\d+)*_", "", name[:-4]).replace("_", " ")
+            out[log].append({"id": ids[area][m.group(2)], "enum": m.group(2), "name": pretty, "number": num,
+                             "rank": int(rank.group(1)) if rank else None, "title": title.group(1) if title else None,
+                             "key_items": kis})
+    for log in out:
+        out[log].sort(key=lambda x: (x["id"]))
+    return out
+
+
+# ----------------------------------------------------------------- merits (a small YAML reader for merits.yaml)
+def _yaml_value(v):
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        return [_yaml_value(x) for x in v[1:-1].split(",") if x.strip()]
+    if re.fullmatch(r"0x[0-9A-Fa-f]+", v):
+        return int(v, 16)
+    if re.fullmatch(r"-?\d+", v):
+        return int(v)
+    if v in ("true", "false"):
+        return v == "true"
+    return v.strip("'\"")
+
+
+def yaml_tree(text):
+    """Block mappings with scalar or [flow, list] values, as merits.yaml writes them ('- ' list items are skipped)."""
+    root = {}
+    stack = [(-1, root)]
+    for raw in text.splitlines():
+        line = raw.split(" #", 1)[0].rstrip() if not raw.lstrip().startswith("#") else ""
+        if not line.strip() or line.lstrip().startswith("- "):
+            continue
+        indent = len(line) - len(line.lstrip())
+        m = re.match(r"^\s*([\w.]+):\s*(.*)$", line)
+        if not m:
+            continue
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        parent = stack[-1][1]
+        if m.group(2) == "":
+            node = parent.setdefault(m.group(1), {})
+            if isinstance(node, dict):
+                stack.append((indent, node))
+        else:
+            parent[m.group(1)] = _yaml_value(m.group(2))
+    return root
+
+
+def deep_merge(base, patch):
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def merits(paths):
+    """{"categories": [{"key", "id", "max", "jobs", "merits": [{"key", "id", "max", "jobs"}]}], "costs": {...}} from
+    data/merits.yaml with the modules' patches merged over it. A merit's own limit is the length of its cost list
+    unless it sets max_upgrades; 0 means the era doesn't have it."""
+    tree = {}
+    for path in paths:
+        deep_merge(tree, yaml_tree(_read(path)))
+    m = tree.get("merits", {})
+    costs = m.get("upgrade_costs", {})
+    cats = []
+    for ckey, c in (m.get("categories") or {}).items():
+        if not isinstance(c, dict) or "id" not in c:
+            continue
+        rows = []
+        for mkey, info in (c.get("merits") or {}).items():
+            if not isinstance(info, dict) or "id" not in info:
+                continue
+            cost = costs.get(info.get("upgrade_cost"), [])
+            limit = info.get("max_upgrades", len(cost) if isinstance(cost, list) else 0)
+            rows.append({"key": mkey, "id": int(info["id"]), "max": int(limit), "jobs": info.get("jobs") or c.get("jobs") or [],
+                         "cost": cost if isinstance(cost, list) else []})
+        cats.append({"key": ckey, "id": int(c["id"]), "max": int(c.get("max_upgrades", 0)), "jobs": c.get("jobs") or [],
+                     "merits": rows})
+    return cats
+
+
+# ----------------------------------------------------------------- key item categories
+KI_PATTERNS = (
+    ("Maps", r"^MAP_OF_"),
+    ("Claim slips", r"_CLAIM_SLIP$"),
+    ("Job gestures", r"^JOB_GESTURE_"),
+    ("Conquest and Expeditionary Force", r"(_EF_INSIGNIA|_SUPPLIES|_INSIGNIA)$"),
+    ("Passes, permits and licenses", r"(_PASS|_PERMIT|_LICENSE|_CERTIFICATE|_CARD)$"),
+    ("Abyssea", r"(ABYSSITE|_ATMA|^ATMA_|ABYSSEA)"),
+)
+FOLDER_CATEGORY = (
+    ("missions/sandoria", "Missions: San d'Oria", "BASE"), ("missions/bastok", "Missions: Bastok", "BASE"),
+    ("missions/windurst", "Missions: Windurst", "BASE"), ("missions/rotz", "Missions: Rise of the Zilart", "ROTZ"),
+    ("missions/cop", "Missions: Chains of Promathia", "COP"), ("missions/toau", "Missions: Treasures of Aht Urhgan", "TOAU"),
+    ("missions/wotg", "Missions: Wings of the Goddess", "WOTG"), ("missions/acp", "Missions: A Crystalline Prophecy", "ACP"),
+    ("missions/amk", "Missions: A Moogle Kupo d'Etat", "AMK"), ("missions/asa", "Missions: A Shantotto Ascension", "ASA"),
+    ("missions/soa", "Missions: Seekers of Adoulin", "SOA"), ("missions/rov", "Missions: Rhapsodies of Vana'diel", "ROV"),
+    ("quests/sandoria", "Quests: San d'Oria", "BASE"), ("quests/bastok", "Quests: Bastok", "BASE"),
+    ("quests/windurst", "Quests: Windurst", "BASE"), ("quests/jeuno", "Quests: Jeuno", "BASE"),
+    ("quests/otherAreas", "Quests: Other areas", "BASE"), ("quests/outlands", "Quests: Outlands", "BASE"),
+    ("quests/ahtUrhgan", "Quests: Aht Urhgan", "TOAU"), ("quests/crystalWar", "Quests: Crystal War", "WOTG"),
+    ("quests/abyssea", "Quests: Abyssea", "ABYSSEA"), ("quests/adoulin", "Quests: Adoulin", "SOA"),
+    ("quests/coalition", "Quests: Coalition", "SOA"),
+)
+
+
+def key_item_categories(scripts, names):
+    """{key item id: (category, era switch or None)} for the Key Items tab. A name pattern first (maps, claim slips,
+    gestures...), else the first mission or quest folder whose scripts use the key item, else 'Other'. The era is the
+    expansion of the folders using it (None: not used by any script, or only by shared ones)."""
+    used = {}
+    pat = re.compile(r"xi\.keyItem\.([A-Z0-9_]+)")
+    for prefix, label, era in FOLDER_CATEGORY:
+        folder = os.path.join(scripts, *prefix.split("/"))
+        if not os.path.isdir(folder):
+            continue
+        for path in _lua_files(folder):
+            for name in set(pat.findall(_read(path))):
+                used.setdefault(name, (label, era))
+    # NPCs and events of a zone (zones/<Zone_Name>/...): the zone's era
+    zone_ids = zones(scripts)
+    by_key = {re.sub(r"[^a-z0-9]", "", z.lower()): z for z in zone_ids}
+    zdir = os.path.join(scripts, "zones")
+    for zname in sorted(os.listdir(zdir)) if os.path.isdir(zdir) else []:
+        zone = by_key.get(re.sub(r"[^a-z0-9]", "", zname.lower()))
+        era = zone_era(zone, zone_ids[zone]) if zone else None
+        for path in _lua_files(os.path.join(zdir, zname)):
+            for name in set(pat.findall(_read(path))):
+                used.setdefault(name, ("Other quests and events", era))
+    out = {}
+    for name, kid in names.items():
+        cat = next((label for label, rx in KI_PATTERNS if re.search(rx, name)), None)
+        where = used.get(name)
+        era = where[1] if where else None
+        if cat == "Abyssea":
+            era = "ABYSSEA"
+        if era is None:
+            # not tied to an expansion by the scripts: key item ids follow release order (Wings of the Goddess
+            # starts near 910, Abyssea near 1284)
+            era = "BASE" if kid < 910 else "WOTG" if kid < 1284 else "ABYSSEA"
+        out[kid] = (cat or (where[0] if where else "Other"), era)
+    return out

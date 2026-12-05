@@ -2,7 +2,7 @@
 import threading
 
 from . import rules as R
-from .character import Catalog, Character, Editor, EditError, face_label, locker_text, vana_now, write
+from .character import Catalog, Character, Editor, EditError, face_label, locker_text, mission_steps, vana_now, write
 from .db import BOT_ACCOUNT_BASE, Database, EditorError, map_server_running, write_blockers
 
 
@@ -73,7 +73,9 @@ class Service:
                 "max_level": rules.max_level, "genkai_steps": rules.genkai_steps(),
                 "advanced_job_level": rules.advanced_job_level, "subjob_quest_level": rules.subjob_quest_level,
                 "quest_logs": [{"id": log, "name": R.QUEST_LOG_NAMES[log]} for log in quests], "quests": quests,
-                "key_items": sorted(({"id": v, "name": R.pretty(k)} for k, v in rules.key_items.items()), key=lambda x: x["id"]),
+                "key_items": sorted(({"id": v, "name": R.pretty(k), "cat": rules.ki_categories.get(v, ("Other", None))[0],
+                                      "era": rules.eras.get(rules.ki_categories.get(v, ("Other", "BASE"))[1] or "BASE", False)}
+                                     for k, v in rules.key_items.items()), key=lambda x: x["id"]),
                 "titles": sorted(({"id": v, "name": R.pretty(k)} for k, v in rules.titles.items() if v), key=lambda x: x["id"]),
                 "spells": [{"id": s["id"], "name": R.pretty(s["name"]),
                             "levels": {R.JOBS[j - 1]: lvl for j, lvl in sorted(s["levels"].items())},
@@ -108,6 +110,26 @@ class Service:
                 "craft_max": R.CRAFT_MAX,
                 "craft_common_cap": rules.craft_common_cap // 10,
                 "craft_specialization": rules.craft_specialization_points // 10,
+                "weaponskills": [{"id": ws, "name": R.pretty(n), "quest": {"log": log, "id": qid,
+                                  "name": Editor._quest_name_static(rules, log, qid), "log_name": R.QUEST_LOG_NAMES[log]}}
+                                 for ws, n, (log, qid) in rules.ws_quests],
+                "home_points": [{"id": i, "name": n} for i, n in rules.home_points],
+                "survival_guides": [{"id": f"{s_}:{b}", "name": n} for s_, b, n in rules.survival_guides],
+                "attachments": sorted(({"id": i, "name": R.pretty(n)} for i, n in rules.attachments.items()), key=lambda a: a["id"]),
+                "points": [{"column": col, "name": label, "group": group} for col, label, era, group in R.POINTS
+                           if rules.eras.get(era, False)],
+                "points_max": R.POINTS_MAX,
+                "nations": list(R.NATIONS),
+                "mission_logs": [{"id": log, "name": name, "nation": log <= 2,
+                                  "missions": [{"id": m["id"], "number": m["number"], "name": m["name"], "rank": m["rank"],
+                                                "title": R.pretty(m["title"]) if m["title"] else None}
+                                               for m in mission_steps(rules, log)]}
+                                 for log, name in rules.mission_logs.items()],
+                "merit_categories": [{"key": c["key"], "name": merit_category_name(c), "max": c["max"], "job": c["job"],
+                                      "merits": [{"id": m["id"], "name": merit_name(m["key"]), "max": m["max"]} for m in c["merits"]]}
+                                     for c in rules.merit_categories],
+                "max_merit_points": rules.max_merit_points,
+                "ki_categories": sorted({cat for cat, _e in rules.ki_categories.values()}),
             }
         finally:
             conn.close()
@@ -161,6 +183,15 @@ class Service:
                 "quests": quests,
                 "features": self._features(c, Editor(conn, self.rules, cat, c)),
                 "skills": self._skills(c, Editor(conn, self.rules, cat, c)),
+                "weaponskills": [ws for ws, _n, _q in self.rules.ws_quests if c.ws_learned(ws)],
+                "home_points": [i for i, _n in self.rules.home_points if c.tele_has(c.homepoints, i % 32, i // 32)],
+                "survival_guides": [f"{s_}:{b}" for s_, b, _n in self.rules.survival_guides if c.tele_has(c.survivals, b, s_)],
+                "attachments": [i for i in self.rules.attachments if c.attach_has(i)],
+                "points": {col: c.points[col] for col, _l, era, _g in R.POINTS if self.rules.eras.get(era, False)},
+                "home": {"zone": c.home[0], "at_home": c.pos[0] == c.home[0], "zone_now": c.pos[0]},
+                "ranks": c.ranks, "rank_points": c.rank_points,
+                "missions": {log: self._mission_state(c, log) for log in self.rules.missions},
+                "merits": {str(k): v for k, v in c.merits.items()}, "merit_points": c.merit_points,
                 "crafts": [{"id": sid, "level": c.skill(sid), "rank": c.skills.get(sid, (0, 0))[1],
                             "rank_name": R.craft_rank_name(c.skills.get(sid, (0, 0))[1])} for sid, _n in R.CRAFTS],
                 "key_items": [k for k in self.rules.key_item_names if c.has_key_item(k)],
@@ -193,6 +224,13 @@ class Service:
             "runic_portals": [p for p, _n in R.RUNIC_PORTALS if c.unlocks["runic_portal"] >> p & 1],
             "mog_exits": exits,
         }
+
+    def _mission_state(self, c, log):
+        steps = mission_steps(self.rules, log)
+        done = next((i for i, m in enumerate(steps) if not c.mission_done(log, m["id"])), len(steps))
+        cur = c.mission_current(log)
+        current = next((f"{m['number']} {m['name']}" for m in self.rules.missions[log] if m["id"] == cur), None)
+        return {"done": done, "current": current, "status": c.mission_status(log)}
 
     def _skills(self, c, editor):
         """The Skills tab: each era skill's level and the most the character's jobs allow."""
@@ -260,6 +298,17 @@ class Service:
                 return {"restored": filename, "summary": summary}
             finally:
                 conn.close()
+
+
+def merit_name(key):
+    upper = {"hp", "mp", "str", "dex", "vit", "agi", "int", "mnd", "chr", "tp"}
+    return " ".join(w.upper() if w.lower() in upper else w for w in R.pretty(key).split())
+
+
+def merit_category_name(c):
+    if c["job"]:
+        return f"{R.JOB_NAMES[c['job'] - 1]} {'I' if c['key'].endswith('_1') else 'II'}"
+    return {"hp_mp": "HP and MP", "others": "Others"}.get(c["key"], R.pretty(c["key"]))
 
 
 __all__ = ["Service", "EditorError", "EditError"]

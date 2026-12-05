@@ -5,6 +5,7 @@ Limit Break quests, support job...) as "auto" lines, so the preview shows the wh
 Stats (HP, MP, attributes) are never edited: the server works them out from jobs, levels and gear.
 """
 import copy
+import re
 import time
 
 from . import rules as R
@@ -176,6 +177,48 @@ class Character:
 
         cur.execute("SELECT skillid, value, `rank` FROM char_skills WHERE charid = ?", (c.charid,))
         c.skills = {int(s): (int(v or 0), int(r or 0)) for s, v, r in cur.fetchall()}   # id -> (skill x 10, rank)
+
+        # 1.1: weapon skills, mission logs, where the character is, warps, attachments, points, rank, merits
+        cur.execute("SELECT weaponskills, missions, pos_zone, pos_prevzone, pos_rot, pos_x, pos_y, pos_z, moghouse, "
+                    "boundary, home_zone, home_rot, home_x, home_y, home_z FROM chars WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.weaponskills = bytearray(bytes(row[0] or b"").ljust(R.WS_BLOB, b"\0")[:R.WS_BLOB])
+        size = R.MISSION_LOGS_TOTAL * R.MISSION_LOG_SIZE
+        if row[1]:
+            c.missions = bytearray(bytes(row[1]).ljust(size, b"\0")[:size])
+        else:                                   # the server's start: no nation mission, the others at their first
+            c.missions = bytearray(size)
+            for log in range(3):
+                c.missions[log * R.MISSION_LOG_SIZE:log * R.MISSION_LOG_SIZE + 2] = R.MISSION_NONE.to_bytes(2, "little")
+        c.pos = tuple(row[2:10])
+        c.home = tuple(row[10:15])
+
+        cur.execute("SELECT homepoints, survivals FROM char_unlocks WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.homepoints = bytearray(bytes(row[0] or b"").ljust(R.TELEPOINT_BLOB, b"\0")) if row else bytearray(R.TELEPOINT_BLOB)
+        c.survivals = bytearray(bytes(row[1] or b"").ljust(R.TELEPOINT_BLOB, b"\0")) if row else bytearray(R.TELEPOINT_BLOB)
+
+        cur.execute("SELECT unlocked_attachments FROM char_pet WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.has_pet = row is not None
+        c.attach = bytearray(bytes((row or [b""])[0] or b"").ljust(R.ATTACH_BLOB, b"\0"))
+
+        cols = [p[0] for p in R.POINTS]
+        cur.execute(f"SELECT {', '.join(cols)} FROM char_points WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.has_points = row is not None
+        c.points = {col: int(v or 0) for col, v in zip(cols, row)} if row else {col: 0 for col in cols}
+
+        cur.execute(f"SELECT rank_points, {', '.join(R.RANK_COLUMNS)} FROM char_profile WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.rank_points = int(row[0] or 0) if row else 0
+        c.ranks = [max(1, int(v or 1)) for v in row[1:]] if row else [1, 1, 1]
+
+        cur.execute("SELECT merits, limits FROM char_exp WHERE charid = ?", (c.charid,))
+        row = cur.fetchone()
+        c.merit_points = int(row[0] or 0) if row else 0
+        cur.execute("SELECT meritid, upgrades FROM char_merit WHERE charid = ?", (c.charid,))
+        c.merits = {int(m): int(u) for m, u in cur.fetchall() if int(u or 0) > 0}
         c.clear_var_prefixes = set()
         conn.rollback()
         return c
@@ -214,6 +257,52 @@ class Character:
         if t // 8 >= len(self.titles):
             self.titles.extend(b"\0" * (t // 8 + 1 - len(self.titles)))
         self.titles[t // 8] = (self.titles[t // 8] | (1 << t % 8)) if on else (self.titles[t // 8] & ~(1 << t % 8))
+
+    # -- 1.1 blobs --
+    def ws_learned(self, ws):
+        return bool(self.weaponskills[ws // 8] >> (ws % 8) & 1)
+
+    def set_ws(self, ws, on):
+        bit = 1 << (ws % 8)
+        self.weaponskills[ws // 8] = (self.weaponskills[ws // 8] | bit) if on else (self.weaponskills[ws // 8] & ~bit)
+
+    @staticmethod
+    def tele_has(blob, bit, group):
+        """hasTeleport(type, bit, set): access[set] (uint32, little-endian) bit."""
+        return bool(int.from_bytes(blob[group * 4:group * 4 + 4], "little") >> bit & 1)
+
+    @staticmethod
+    def tele_set(blob, bit, group, on):
+        word = int.from_bytes(blob[group * 4:group * 4 + 4], "little")
+        word = (word | (1 << bit)) if on else (word & ~(1 << bit))
+        blob[group * 4:group * 4 + 4] = word.to_bytes(4, "little")
+
+    def attach_has(self, item):
+        b = item & 0xFF
+        return bool(self.attach[4 + b // 8] >> (b % 8) & 1)
+
+    def attach_set(self, item, on):
+        b = item & 0xFF
+        bit = 1 << (b % 8)
+        self.attach[4 + b // 8] = (self.attach[4 + b // 8] | bit) if on else (self.attach[4 + b // 8] & ~bit)
+
+    def mission_current(self, log):
+        at = log * R.MISSION_LOG_SIZE
+        return int.from_bytes(self.missions[at:at + 2], "little")
+
+    def mission_status(self, log):
+        at = log * R.MISSION_LOG_SIZE
+        return int.from_bytes(self.missions[at + 2:at + 6], "little")
+
+    def set_mission_current(self, log, mission):
+        at = log * R.MISSION_LOG_SIZE
+        self.missions[at:at + 6] = mission.to_bytes(2, "little") + bytes(4)     # the status steps go back to 0
+
+    def mission_done(self, log, mission):
+        return 0 <= mission < 64 and bool(self.missions[log * R.MISSION_LOG_SIZE + 6 + mission])
+
+    def set_mission_done(self, log, mission, on):
+        self.missions[log * R.MISSION_LOG_SIZE + 6 + mission] = 1 if on else 0
 
     def skill(self, sid):
         """The skill level (whole points; the database keeps tenths)."""
@@ -289,7 +378,11 @@ class Editor:
         return q
 
     def _quest_name(self, log, qid):
-        for i, name, _impl in self.rules.quests.get(log, []):
+        return self._quest_name_static(self.rules, log, qid)
+
+    @staticmethod
+    def _quest_name_static(rules, log, qid):
+        for i, name, _impl in rules.quests.get(log, []):
             if i == qid:
                 return R.pretty(name)
         return f"quest {log}/{qid}"
@@ -566,6 +659,7 @@ class Editor:
                 steps = self.rules.genkai_steps()
                 self._lower_genkai(max([s for s in steps if s < step] + [self.rules.initial_cap]))
         c.set_quest_bits(log, qid, status)
+        self._ws_follow_quest(log, qid, status == "done")
         word = {"done": "complete", "none": "not started", "active": "in progress"}[status]
         self.change(f"Quest '{self._quest_name(log, qid)}' ({R.QUEST_LOG_NAMES[log]}) flagged {word}"
                     f"{' (its progress variables are cleared)' if status != 'active' else ''}.")
@@ -736,6 +830,232 @@ class Editor:
                                 f"need {used // 10}. Lower another craft first.")
         c.skills[sid] = (level * 10, rank)
         self.change(f"{names[sid]} {old_value // 10} ({R.craft_rank_name(old_rank)}) -> {level} ({R.craft_rank_name(rank)}).")
+
+    # ------------------------------------------------------------- weapon skills (quests that teach one)
+    def _ws_row(self, ws):
+        for row in self.rules.ws_quests:
+            if str(ws) in (str(row[0]), row[1]):
+                return row
+        raise EditError(f"No quest of this world's era teaches weapon skill {ws}.")
+
+    def _ws_follow_quest(self, log, qid, done):
+        """A weapon skill quest flagged (un)done teaches (forgets) its weapon skill, as finishing it does."""
+        for ws, name, where in self.rules.ws_quests:
+            if where == (log, qid) and self.c.ws_learned(ws) != done:
+                self.c.set_ws(ws, done)
+                self.auto(f"Weapon skill {R.pretty(name)} {'learned' if done else 'forgotten'} (its quest teaches it).")
+
+    def set_weaponskill(self, ws, on):
+        ws, name, (log, qid) = self._ws_row(ws)
+        on = bool(on)
+        if self.c.ws_learned(ws) == on:
+            return
+        self.c.set_ws(ws, on)
+        self.change(f"Weapon skill {R.pretty(name)} {'learned' if on else 'forgotten'}.")
+        status = self.c.quest_status(log, qid)
+        if (on and status != "done") or (not on and status == "done"):
+            self.c.set_quest_bits(log, qid, "done" if on else "none")
+            self.auto(f"Quest '{self._quest_name(log, qid)}' flagged {'complete' if on else 'not started'} (it teaches {R.pretty(name)}).")
+
+    # ------------------------------------------------------------- Home Points and Survival Guides
+    def set_home_point(self, point, on):
+        names = dict(self.rules.home_points)
+        points = list(names) if point == "all" else [int(point)]
+        if any(p not in names for p in points):
+            raise EditError(f"There is no Home Point {point} in this world's era.")
+        changed = [p for p in points if self.c.tele_has(self.c.homepoints, p % 32, p // 32) != bool(on)]
+        for p in changed:
+            self.c.tele_set(self.c.homepoints, p % 32, p // 32, bool(on))
+        if changed:
+            what = "all era Home Points" if point == "all" and len(changed) > 3 else ", ".join(names[p] for p in changed)
+            self.change(f"Home Point warp{'s' if len(changed) > 1 else ''} {'registered' if on else 'unregistered'}: {what}.")
+
+    def set_survival_guide(self, guide, on):
+        names = {f"{s}:{b}": n for s, b, n in self.rules.survival_guides}
+        keys = list(names) if guide == "all" else [str(guide)]
+        if any(k not in names for k in keys):
+            raise EditError(f"There is no Survival Guide {guide} in this world's era.")
+        changed = []
+        for k in keys:
+            s, b = (int(x) for x in k.split(":"))
+            if self.c.tele_has(self.c.survivals, b, s) != bool(on):
+                self.c.tele_set(self.c.survivals, b, s, bool(on))
+                changed.append(names[k])
+        if changed:
+            what = "all era Survival Guides" if guide == "all" and len(changed) > 3 else ", ".join(changed)
+            self.change(f"Survival Guide{'s' if len(changed) > 1 else ''} {'registered' if on else 'unregistered'}: {what}.")
+
+    # ------------------------------------------------------------- automaton attachments
+    def set_attachment(self, item, on):
+        names = self.rules.attachments
+        if not self.rules.eras.get("TOAU"):
+            raise EditError("Automatons came with Treasures of Aht Urhgan, which is off in this world.")
+        items = list(names) if item == "all" else [int(item)]
+        if any(i not in names for i in items):
+            raise EditError(f"There is no attachment {item} in this world's era.")
+        if on:
+            self._require("pup_unlocked", self.c.job_unlocked(18),
+                          f"{self.c.name} isn't a Puppetmaster yet: attachments are unlocked by trading them as one. Unlock "
+                          f"PUP in this batch, or bypass the requirement.", "attachments are unlocked by a Puppetmaster.")
+        changed = [i for i in items if self.c.attach_has(i) != bool(on)]
+        for i in changed:
+            self.c.attach_set(i, bool(on))
+        if changed:
+            what = f"all {len(changed)}" if item == "all" and len(changed) > 3 else ", ".join(R.pretty(names[i]) for i in changed)
+            self.change(f"Automaton attachment{'s' if len(changed) > 1 else ''} {'unlocked' if on else 'locked'}: {what}.")
+
+    # ------------------------------------------------------------- points
+    def set_points(self, column, amount):
+        info = {p[0]: p for p in R.POINTS if self.rules.eras.get(p[2], False)}
+        if column not in info:
+            raise EditError(f"{column} isn't a point balance of this world's era.")
+        amount = int(amount)
+        if not 0 <= amount <= R.POINTS_MAX:
+            raise EditError(f"Points go from 0 to {R.POINTS_MAX:,}.")
+        if amount != self.c.points[column]:
+            self.change(f"{info[column][1]} {self.c.points[column]:,} -> {amount:,}.")
+            self.c.points[column] = amount
+
+    # ------------------------------------------------------------- where the character is, nation
+    def send_home(self):
+        c = self.c
+        zone, rot, x, y, z = c.home
+        if not zone:
+            raise EditError(f"{c.name} has no home point set yet.")
+        new = (zone, zone, rot, x, y, z, 0, 0)        # pos_zone, pos_prevzone, rot, x, y, z, moghouse, boundary
+        if c.pos != new:
+            c.pos = new
+            self.change(f"{c.name} goes back to its home point (zone {zone}), as returning home after a KO would.")
+
+    def set_nation(self, nation):
+        nation = int(nation)
+        c = self.c
+        if not 0 <= nation <= 2:
+            raise EditError("A nation is San d'Oria, Bastok or Windurst.")
+        if nation == c.nation:
+            return
+        old = c.nation
+        busy = 0 <= old <= 2 and (c.mission_current(old) != R.MISSION_NONE or c.mission_status(old) != 0)
+        self._require("nation_mission", not busy,
+                      f"{c.name} has a {R.NATIONS[old]} mission under way: the game changes allegiance only between "
+                      f"missions. Finish or reset it in Missions, or bypass the requirement.",
+                      "allegiance changes only between missions.")
+        c.nation = nation
+        cost = {1: 40000, 2: 12000, 3: 4000}.get(c.ranks[nation], 0)
+        self.change(f"Allegiance {R.NATIONS[old] if 0 <= old <= 2 else '?'} -> {R.NATIONS[nation]}"
+                    f"{f' (the game charges {cost:,} gil at that rank; not charged here)' if cost else ''}.")
+        if c.rank_points:
+            c.rank_points = 0
+            self.auto("Rank points reset to 0, as a change of allegiance does.")
+        for ki in self.rules.ef_insignias:
+            if c.has_key_item(ki):
+                c.set_key_item(ki, False)
+                self.auto(f"Key item '{R.pretty(self.rules.key_item_names[ki])}' taken away (insignias end with the allegiance).")
+
+    # ------------------------------------------------------------- missions
+    def _mission_log(self, log):
+        log = int(log)
+        if log not in self.rules.missions:
+            raise EditError(f"Mission log {log} is not in this world's era (or not editable here).")
+        if log <= 2 and log != self.c.nation:
+            raise EditError(f"{self.c.name} serves {R.NATIONS[self.c.nation] if 0 <= self.c.nation <= 2 else 'no nation'}: "
+                            f"only its own nation's missions can be done. Change allegiance first.")
+        return log, mission_steps(self.rules, log)
+
+    def mission_progress(self, log):
+        """How many missions of the log are done in a row from the first."""
+        steps = mission_steps(self.rules, log)
+        return next((i for i, m in enumerate(steps) if not self.c.mission_done(log, m["id"])), len(steps))
+
+    def set_missions(self, log, done):
+        log, steps = self._mission_log(log)
+        done = int(done)
+        if not 0 <= done <= len(steps):
+            raise EditError(f"That log has {len(steps)} missions.")
+        c = self.c
+        logname = self.rules.mission_logs[log]
+        changed = []
+        for i, m in enumerate(steps):
+            want = i < done
+            if c.mission_done(log, m["id"]) != want:
+                c.set_mission_done(log, m["id"], want)
+                c.clear_var_prefixes.add(f"Mission[{log}][{m['id']}]")
+                changed.append(m)
+        if log <= 2:                       # the nation's sub-missions (2-3 journeys) follow their main mission
+            for m in self.rules.missions[log]:
+                if m not in steps and c.mission_done(log, m["id"]):
+                    c.set_mission_done(log, m["id"], False)
+        nxt = R.MISSION_NONE if log <= 2 or done >= len(steps) else steps[done]["id"]
+        if not changed and c.mission_current(log) == nxt:
+            return
+        last = f"{steps[done - 1]['number']} {steps[done - 1]['name']}" if done else "none"
+        self.change(f"{logname} missions: done through {last} ({done} of {len(steps)}; their progress variables are cleared).")
+        if c.mission_current(log) != nxt:
+            c.set_mission_current(log, nxt)
+            self.auto("No nation mission under way: take the next one from a gate guard." if log <= 2 else
+                      f"Current mission: {steps[done]['number']} {steps[done]['name']}." if done < len(steps) else
+                      "Current mission: none, the story is done.")
+        for m in steps[:done]:
+            if m["title"]:
+                self._title(m["title"], f" ({m['name']})")
+        if log <= 2:
+            rank = max([m["rank"] for m in steps[:done] if m["rank"]] + [1])
+            if c.ranks[log] != rank:
+                self.auto(f"{R.NATIONS[log]} rank {c.ranks[log]} -> {rank} (it comes with those missions).")
+                c.ranks[log] = rank
+                if c.rank_points:
+                    c.rank_points = 0
+                    self.auto("Rank points reset to 0.")
+        if any(m["key_items"] for m in changed):
+            self.warn("Mission key items are not given or taken: most are used up later in the story. Give the ones "
+                      "you want in Key Items.")
+
+    # ------------------------------------------------------------- merits
+    def _merit(self, mid):
+        for cat in self.rules.merit_categories:
+            for m in cat["merits"]:
+                if int(mid) == m["id"]:
+                    return cat, m
+        raise EditError(f"Merit {mid} is not in this world's era.")
+
+    def set_merit(self, mid, upgrades):
+        cat, m = self._merit(mid)
+        n = int(upgrades)
+        c = self.c
+        name = R.pretty(m["key"])
+        if n == c.merits.get(m["id"], 0):
+            return
+        if not 0 <= n <= m["max"]:
+            raise EditError(f"{name} goes from 0 to {m['max']} upgrades in this era.")
+        used = sum(c.merits.get(x["id"], 0) for x in cat["merits"] if x["id"] != m["id"]) + n
+        if used > cat["max"]:
+            raise EditError(f"The {R.pretty(cat['key'])} merits share {cat['max']} upgrades in this era: {name} {n} "
+                            f"would make {used}. Lower another one first.")
+        if n > c.merits.get(m["id"], 0):
+            self._need_level("merit_level", self.rules.max_level,
+                             f"Merit points are earned at level {self.rules.max_level}: no job of {c.name} is there yet. "
+                             f"Raise one in this batch, or bypass the requirement.",
+                             f"merit points come at level {self.rules.max_level}.")
+        self.change(f"Merit {name}: {c.merits.get(m['id'], 0)} -> {n} upgrade{'s' if n != 1 else ''}"
+                    f"{' (the merit points it costs are not taken)' if n > c.merits.get(m['id'], 0) else ''}.")
+        if n:
+            c.merits[m["id"]] = n
+        else:
+            c.merits.pop(m["id"], None)
+
+    def set_merit_points(self, points):
+        points = int(points)
+        cap = self.rules.max_merit_points
+        if not 0 <= points <= cap:
+            raise EditError(f"Unspent merit points go from 0 to {cap} in this world (map.lua MAX_MERIT_POINTS).")
+        if points != self.c.merit_points:
+            if points > self.c.merit_points:
+                self._need_level("merit_level", self.rules.max_level,
+                                 f"Merit points are earned at level {self.rules.max_level}: no job of {self.c.name} is there "
+                                 f"yet. Raise one in this batch, or bypass the requirement.",
+                                 f"merit points come at level {self.rules.max_level}.")
+            self.change(f"Unspent merit points {self.c.merit_points} -> {points}.")
+            self.c.merit_points = points
 
     # ------------------------------------------------------------- items and gil
     def set_gil(self, amount):
@@ -1107,6 +1427,16 @@ class Editor:
         "set_skill": lambda e, a: e.set_skill(a["skill"], a["level"]),
         "skills_to_cap": lambda e, a: e.skills_to_cap(a.get("scope", "all")),
         "set_craft": lambda e, a: e.set_craft(a["craft"], a["level"]),
+        "weaponskill": lambda e, a: e.set_weaponskill(a["ws"], a["on"]),
+        "home_point": lambda e, a: e.set_home_point(a["point"], bool(a["on"])),
+        "survival_guide": lambda e, a: e.set_survival_guide(a["guide"], bool(a["on"])),
+        "attachment": lambda e, a: e.set_attachment(a["item"], bool(a["on"])),
+        "set_points": lambda e, a: e.set_points(a["column"], a["amount"]),
+        "send_home": lambda e, a: e.send_home(),
+        "set_nation": lambda e, a: e.set_nation(a["nation"]),
+        "set_missions": lambda e, a: e.set_missions(a["log"], a["done"]),
+        "set_merit": lambda e, a: e.set_merit(a["merit"], a["upgrades"]),
+        "merit_points": lambda e, a: e.set_merit_points(a["points"]),
         "set_gil": lambda e, a: e.set_gil(a["amount"]),
         "add_item": lambda e, a: e.add_item(a["item"], a.get("qty", 1), a.get("container", 0)),
         "remove_item": lambda e, a: e.remove_item(a["container"], a["slot"]),
@@ -1187,6 +1517,11 @@ class Editor:
 
 # the requests that change a job's level (what "every skill to its cap" waits for)
 LEVEL_OPS = frozenset(("set_level", "unlock_job", "lock_job", "set_genkai", "set_main", "set_sub"))
+
+
+def mission_steps(rules, log):
+    """The missions of a log in the order they are played (a nation's 2-3 journey steps are part of 2-3)."""
+    return [m for m in rules.missions.get(log, []) if not re.fullmatch(r"\d+-\d+-[1-9]", m["number"])]
 
 
 def face_label(face):
@@ -1288,6 +1623,38 @@ def write(conn, before, after):
             cur.execute("INSERT INTO char_unlocks (charid) VALUES (?)", (cid,))
         cur.execute(f"UPDATE char_unlocks SET {', '.join(f'{k} = ?' for k in a.unlocks)} WHERE charid = ?",
                     [a.unlocks[k] for k in a.unlocks] + [cid])
+    if (a.weaponskills, a.missions, a.nation, a.pos) != (b.weaponskills, b.missions, b.nation, b.pos):
+        cur.execute("UPDATE chars SET weaponskills = ?, missions = ?, nation = ?, pos_zone = ?, pos_prevzone = ?, pos_rot = ?, "
+                    "pos_x = ?, pos_y = ?, pos_z = ?, moghouse = ?, boundary = ? WHERE charid = ?",
+                    (bytes(a.weaponskills), bytes(a.missions), a.nation, *a.pos, cid))
+    if (a.homepoints, a.survivals) != (b.homepoints, b.survivals):
+        if not b.has_unlocks and a.unlocks == b.unlocks:
+            cur.execute("INSERT INTO char_unlocks (charid) VALUES (?)", (cid,))
+        cur.execute("UPDATE char_unlocks SET homepoints = ?, survivals = ? WHERE charid = ?",
+                    (bytes(a.homepoints), bytes(a.survivals), cid))
+    if a.attach != b.attach:
+        if not b.has_pet:
+            cur.execute("INSERT INTO char_pet (charid) VALUES (?)", (cid,))
+        cur.execute("UPDATE char_pet SET unlocked_attachments = ? WHERE charid = ?", (bytes(a.attach), cid))
+    changed = [k for k in a.points if a.points[k] != b.points[k]]
+    if changed:
+        if not b.has_points:
+            cur.execute("INSERT INTO char_points (charid) VALUES (?)", (cid,))
+        cur.execute(f"UPDATE char_points SET {', '.join(f'{k} = ?' for k in changed)} WHERE charid = ?",
+                    [a.points[k] for k in changed] + [cid])
+    if (a.ranks, a.rank_points) != (b.ranks, b.rank_points):
+        if not b.has_profile and a.fame == b.fame:
+            cur.execute("INSERT INTO char_profile (charid) VALUES (?)", (cid,))
+        cur.execute(f"UPDATE char_profile SET rank_points = ?, {', '.join(f'{k} = ?' for k in R.RANK_COLUMNS)} WHERE charid = ?",
+                    [a.rank_points] + list(a.ranks) + [cid])
+    if a.merit_points != b.merit_points:
+        cur.execute("UPDATE char_exp SET merits = ? WHERE charid = ?", (a.merit_points, cid))
+    for mid in sorted(set(a.merits) | set(b.merits)):
+        if a.merits.get(mid, 0) != b.merits.get(mid, 0):
+            if a.merits.get(mid, 0):
+                cur.execute("REPLACE INTO char_merit (charid, meritid, upgrades) VALUES (?, ?, ?)", (cid, mid, a.merits[mid]))
+            else:
+                cur.execute("DELETE FROM char_merit WHERE charid = ? AND meritid = ?", (cid, mid))
     for sid, (value, rank) in sorted(a.skills.items()):
         if b.skills.get(sid) != (value, rank):
             cur.execute("INSERT INTO char_skills (charid, skillid, value, `rank`) VALUES (?, ?, ?, ?) "

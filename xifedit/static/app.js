@@ -99,9 +99,21 @@ function describe(r) {
     case "set_skill": return `${c.skills.find((x) => x.key === r.skill)?.name || r.skill} skill → ${r.level}`;
     case "skills_to_cap": return `Every skill to its cap (${{ all: "every unlocked job", main: "main job" }[r.scope] || r.scope})`;
     case "set_craft": return `${c.crafts.find((x) => x.id === r.craft)?.name || r.craft} → ${r.level} (${craftRank(r.level)})`;
+    case "weaponskill": return `${r.on ? "Learn" : "Forget"} weapon skill ${c.weaponskills.find((w) => w.id === r.ws)?.name || r.ws}`;
+    case "home_point": return `${r.on ? "Register" : "Unregister"} Home Point: ${r.point === "all" ? "all" : c.home_points.find((h) => h.id === r.point)?.name}`;
+    case "survival_guide": return `${r.on ? "Register" : "Unregister"} Survival Guide: ${r.guide === "all" ? "all" : c.survival_guides.find((h) => h.id === r.guide)?.name}`;
+    case "attachment": return `${r.on ? "Unlock" : "Lock"} attachment: ${r.item === "all" ? "all" : c.attachments.find((a) => a.id === r.item)?.name}`;
+    case "set_points": return `${c.points.find((p) => p.column === r.column)?.name} → ${num(r.amount)}`;
+    case "send_home": return "Send home (to the home point)";
+    case "set_nation": return `Allegiance → ${c.nations[r.nation]}`;
+    case "set_missions": { const L = c.mission_logs.find((l) => l.id === r.log), m = L?.missions[r.done - 1];
+      return `${L?.name} missions → done through ${m ? `${m.number} ${m.name}` : "none"}`; }
+    case "set_merit": return `Merit ${meritInfo(r.merit)?.name || r.merit} → ${r.upgrades}`;
+    case "merit_points": return `Unspent merit points → ${r.points}`;
   }
   return r.op;
 }
+const meritInfo = (id) => { for (const cat of S.catalog.merit_categories) { const m = cat.merits.find((x) => x.id === id); if (m) return { ...m, cat }; } return null; };
 const craftRank = (level) => S.catalog.craft_ranks[Math.max(0, Math.ceil(level / 10) - 1)] || "";
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 const spellName = (id) => S.catalog.spells.find((s) => s.id === id)?.name || id;
@@ -127,6 +139,13 @@ function keyOf(r) {
     case "set_skill": return "sk:" + r.skill;
     case "set_craft": return "cr:" + r.craft;
     case "skills_to_cap": return "stc:" + r.scope;
+    case "weaponskill": return "ws:" + r.ws;
+    case "home_point": return "hp:" + r.point;
+    case "survival_guide": return "sg:" + r.guide;
+    case "attachment": return "at:" + r.item;
+    case "set_points": return "pt:" + r.column;
+    case "set_missions": return "ms:" + r.log;
+    case "set_merit": return "mr:" + r.merit;
     default: return r.op;
   }
 }
@@ -137,6 +156,8 @@ function enqueue(r) {
   // "all" replaces each single outpost / portal queued before it
   if (r.op === "outpost" && r.region === "all") S.queue = S.queue.filter((x) => x.op !== "outpost");
   if (r.op === "runic_portal" && r.portal === "all") S.queue = S.queue.filter((x) => x.op !== "runic_portal");
+  for (const [op, f] of [["home_point", "point"], ["survival_guide", "guide"], ["attachment", "item"]])
+    if (r.op === op && r[f] === "all") S.queue = S.queue.filter((x) => x.op !== op || x === r);
   S.queue.push(r);
   queueChanged();
 }
@@ -321,6 +342,25 @@ function render() {
 
 const queued = (pred) => S.queue.find(pred);
 
+// a card of on/off things (warps, attachments...): one request per item, or one "all" request
+function checklist(op, field, items, have, title, note, attr) {
+  const all = queued((r) => r.op === op && r[field] === "all");
+  const on = (id) => { const q = queued((r) => r.op === op && r[field] === id); return q ? q.on : all ? all.on : have.includes(id); };
+  const n = items.filter((i) => on(i.id)).length;
+  return `<div class="card"><h3>${title} <span class="muted small">${n} of ${items.length}</span></h3>
+    <div class="row"><button data-${attr}all="1">All</button><button data-${attr}all="0">None</button></div>
+    <div class="grid3">${items.map((i) => `<label><input type="checkbox" data-${attr}="${esc(i.id)}" ${on(i.id) ? "checked" : ""}> ${esc(i.name)}</label>`).join("")}</div>
+    <p class="muted small">${note}</p></div>`;
+}
+function bindChecklist(p, op, field, have, attr, parse = (v) => v) {
+  p.querySelectorAll(`[data-${attr}]`).forEach((cb) => cb.onchange = () => {
+    const id = parse(cb.dataset[attr]), all = queued((r) => r.op === op && r[field] === "all");
+    if (!all && cb.checked === have.includes(id)) unqueue((r) => r.op === op && r[field] === id);
+    else enqueue({ op, [field]: id, on: cb.checked });
+  });
+  p.querySelectorAll(`[data-${attr}all]`).forEach((b) => b.onclick = () => enqueue({ op, [field]: "all", on: b.dataset[attr + "all"] === "1" }));
+}
+
 const TABS = {
   identity: {
     html() {
@@ -348,10 +388,22 @@ const TABS = {
           }).join("")}</div>
           <p class="muted small">Gender comes with the race (Mithra are female, Galka male). Gear stays as it is.
           Stats are never edited here: the server works them out from race, jobs, levels and gear.</p></div>
+        <div class="card"><h3>Allegiance</h3>
+          <div class="row"><select id="nationIn">${c.nations.map((n, i) => `<option value="${i}" ${i === (queued((r) => r.op === "set_nation")?.nation ?? s.nation) ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+            ${queued((r) => r.op === "set_nation") ? '<span class="tag pend">pending</span>' : ""}
+            <span class="muted small">rank ${s.ranks[s.nation] ?? "—"} · ${s.rank_points} rank points</span></div>
+          <p class="muted small">As at a nation's consulate: only between missions, rank points go back to 0 and Expeditionary Force insignias are returned.
+            The gil it costs at rank 1–3 isn't charged. Rank itself follows the nation's missions (Missions tab).</p></div>
+        <div class="card"><h3>Send home</h3>
+          <div class="row"><button id="homeBtn" ${s.home.zone ? "" : "disabled"}>${queued((r) => r.op === "send_home") ? "Queued ✓" : "Send to the home point"}</button>
+            <span class="muted small">${s.home.zone ? (s.home.at_home ? "already in its home point's zone" : `now in zone ${s.home.zone_now}, home point in zone ${s.home.zone}`) : "no home point set yet"}</span></div>
+          <p class="muted small">Moves the character to its home point, as returning home after a KO does: for one stuck where it can't load or move.</p></div>
         <div class="card"><h3>Summary</h3>
           <p>${esc(jobAbbr(s.mjob))} ${s.mlvl}${s.sjob ? ` / ${esc(jobAbbr(s.sjob))} ${s.slvl}` : ""} · level cap ${s.genkai} · ${num(s.gil)} gil · ${s.spells.length} spells</p></div>`;
     },
     bind(p) {
+      $("#nationIn", p).onchange = (e) => { const v = +e.target.value; if (v === S.state.nation) unqueue((r) => r.op === "set_nation"); else enqueue({ op: "set_nation", nation: v }); };
+      $("#homeBtn", p).onclick = () => enqueue({ op: "send_home" });
       $("#nameBtn", p).onclick = () => {
         const v = $("#nameIn", p).value.trim();
         if (v === S.state.name) unqueue((r) => r.op === "rename"); else enqueue({ op: "rename", name: v });
@@ -485,7 +537,13 @@ const TABS = {
         ${F.toau ? `<div class="card"><h3>Runic portals</h3>
           <div class="row"><button data-rpall="1">All</button><button data-rpall="0">None</button></div>
           <div class="grid3">${F.runic_portals.map((o) => `<label><input type="checkbox" data-rp="${o.id}" ${rpOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
-          <p class="muted small">Attuned portals in Aht Urhgan Whitegate. Using one still needs assault orders or a permit, as in the game.</p></div>` : ""}`;
+          <p class="muted small">Attuned portals in Aht Urhgan Whitegate. Using one still needs assault orders or a permit, as in the game.</p></div>` : ""}
+        ${checklist("home_point", "point", c.home_points, s.home_points, "Home Point warps",
+          "Registered by touching each crystal. This world has the Home Point teleport switched on (a later addition to the game); warping still costs what the crystal asks.", "hp")}
+        ${checklist("survival_guide", "guide", c.survival_guides, s.survival_guides, "Survival Guides",
+          "Registered by reading each guide. Warping still costs gil or tabs, as in the game.", "sg")}
+        ${F.toau ? checklist("attachment", "item", c.attachments, s.attachments, "Automaton attachments",
+          "Unlocked by trading the attachment as a Puppetmaster (it needs PUP unlocked). The heads and frames are not edited here.", "at") : ""}`;
     },
     bind(p) {
       const s = S.state, f = s.features;
@@ -519,6 +577,9 @@ const TABS = {
       p.querySelectorAll("[data-rp]").forEach((cb) => cb.onchange = () => toggle("runic_portal", "portal", +cb.dataset.rp, cb.checked, f.runic_portals.includes(+cb.dataset.rp)));
       p.querySelectorAll("[data-opall]").forEach((b) => b.onclick = () => enqueue({ op: "outpost", region: "all", on: b.dataset.opall === "1" }));
       p.querySelectorAll("[data-rpall]").forEach((b) => b.onclick = () => enqueue({ op: "runic_portal", portal: "all", on: b.dataset.rpall === "1" }));
+      bindChecklist(p, "home_point", "point", s.home_points, "hp", Number);
+      bindChecklist(p, "survival_guide", "guide", s.survival_guides, "sg");
+      bindChecklist(p, "attachment", "item", s.attachments, "at", Number);
     },
   },
 
@@ -605,6 +666,12 @@ const TABS = {
           <table><thead><tr><th>Skill</th><th>Now</th><th>Cap</th><th>Set to</th><th>Ranks</th></tr></thead><tbody>${rows}</tbody></table>
           <p class="muted small">The cap shown is for the current levels. In a fight the server uses the cap of the job you are on,
             so a skill above it counts from the moment that job reaches it. The automaton's skills follow its frame and are not edited here.</p></div>
+        <div class="card"><h3>Weapon skills from quests</h3>
+          <div class="grid3">${c.weaponskills.map((w) => { const q = queued((r) => r.op === "weaponskill" && r.ws === w.id);
+            const on = q ? q.on : s.weaponskills.includes(w.id);
+            return `<label title="${esc(w.quest.log_name)}: ${esc(w.quest.name)}"><input type="checkbox" data-ws="${w.id}" ${on ? "checked" : ""}> ${esc(w.name)} <span class="muted small">${esc(w.quest.name)}</span></label>`; }).join("")}</div>
+          <p class="muted small">Each is taught by its quest, so the two stay in step: learning one flags its quest complete, and flagging the quest (Quests tab) teaches it.
+            Using it still needs the skill level the game asks for.</p></div>
         <div class="card"><h3>Crafts</h3>
           <table><thead><tr><th>Craft</th><th>Now</th><th>Set to</th></tr></thead><tbody>${craftRows}</tbody></table>
           <p class="muted small">0 to ${c.craft_max}. The guild rank goes with the level (Amateur up to 10, Recruit 11–20 … Veteran 91–100), as the guild's tests
@@ -612,6 +679,11 @@ const TABS = {
     },
     bind(p) {
       const s = S.state;
+      p.querySelectorAll("[data-ws]").forEach((cb) => cb.onchange = () => {
+        const ws = +cb.dataset.ws;
+        if (cb.checked === s.weaponskills.includes(ws)) unqueue((r) => r.op === "weaponskill" && r.ws === ws);
+        else enqueue({ op: "weaponskill", ws, on: cb.checked });
+      });
       $("#capScope", p).onchange = (e) => { S.ui.capScope = e.target.value; render(); };
       $("#capBtn", p).onclick = () => enqueue({ op: "skills_to_cap", scope: $("#capScope", p).value });
       p.querySelectorAll("[data-skill]").forEach((inp) => inp.onchange = () => {
@@ -631,6 +703,65 @@ const TABS = {
     },
   },
 
+  missions: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const pendNation = queued((r) => r.op === "set_nation")?.nation ?? s.nation;
+      const cards = c.mission_logs.map((L) => {
+        const st = s.missions[L.id], q = queued((r) => r.op === "set_missions" && r.log === L.id);
+        const done = q ? q.done : st.done;
+        const mine = !L.nation || L.id === pendNation;
+        if (L.nation && !mine) return "";
+        const opts = [`<option value="0" ${done === 0 ? "selected" : ""}>none done</option>`].concat(L.missions.map((m, i) =>
+          `<option value="${i + 1}" ${i + 1 === done ? "selected" : ""}>through ${esc(m.number)} ${esc(m.name)}${m.rank ? ` (rank ${m.rank})` : ""}</option>`)).join("");
+        return `<div class="card"><h3>${esc(L.name)}${L.nation ? " (the character's nation)" : ""}</h3>
+          <div class="row"><label>Done <select data-ms="${L.id}">${opts}</select></label>${q ? '<span class="tag pend">pending</span>' : ""}
+            <span class="muted small">now ${st.done} of ${L.missions.length} done${st.current ? ` · current: ${esc(st.current)}` : ""}${L.nation ? ` · rank ${s.ranks[L.id]}` : ""}</span></div></div>`;
+      }).join("");
+      return `<h2>Missions</h2>
+        <p class="muted small">Pick how far each story is done: those missions are flagged complete in order and the next one becomes current
+          (a nation's next mission is taken from a gate guard). The rank and the titles they give come with them; their key items and gil don't.
+          Chains of Promathia keeps its progress in steps inside each mission and isn't edited here. Only the character's own nation's missions can be done.</p>
+        ${cards}`;
+    },
+    bind(p) {
+      p.querySelectorAll("[data-ms]").forEach((sel) => sel.onchange = () => {
+        const log = +sel.dataset.ms, v = +sel.value;
+        if (v === S.state.missions[log].done) unqueue((r) => r.op === "set_missions" && r.log === log);
+        else enqueue({ op: "set_missions", log, done: v });
+      });
+    },
+  },
+
+  merits: {
+    html() {
+      const s = S.state, c = S.catalog;
+      const val = (id) => queued((r) => r.op === "set_merit" && r.merit === id)?.upgrades ?? (s.merits[String(id)] || 0);
+      const mpQ = queued((r) => r.op === "merit_points");
+      const cats = c.merit_categories.map((cat) => {
+        const used = cat.merits.reduce((n, m) => n + val(m.id), 0);
+        return `<div class="card"><h3>${esc(cat.name)} <span class="muted small">${used} of ${cat.max}</span></h3><div class="grid3">${cat.merits.map((m) => {
+          const pend = queued((r) => r.op === "set_merit" && r.merit === m.id);
+          return `<label>${esc(m.name)} <select data-merit="${m.id}">${Array.from({ length: m.max + 1 }, (_, i) => `<option ${i === val(m.id) ? "selected" : ""}>${i}</option>`).join("")}</select>${pend ? ' <span class="tag pend">pending</span>' : ""}</label>`;
+        }).join("")}</div></div>`;
+      }).join("");
+      return `<h2>Merits</h2>
+        <div class="card"><div class="row"><label>Unspent merit points <input type="number" id="mpIn" min="0" max="${c.max_merit_points}" value="${mpQ ? mpQ.points : s.merit_points}"></label>
+          <span class="muted small">0 – ${c.max_merit_points} (map.lua MAX_MERIT_POINTS)</span></div>
+          <p class="muted small">Merit points come from limit points at level ${c.max_level}: raising merits or points needs a job there (bypassable).
+            Each merit and each group has the era's limit. The points a merit costs aren't taken. Job merits work only on that job, as in the game.</p></div>
+        ${cats}`;
+    },
+    bind(p) {
+      p.querySelectorAll("[data-merit]").forEach((sel) => sel.onchange = () => {
+        const id = +sel.dataset.merit, v = +sel.value;
+        if (v === (S.state.merits[String(id)] || 0)) unqueue((r) => r.op === "set_merit" && r.merit === id);
+        else enqueue({ op: "set_merit", merit: id, upgrades: v });
+      });
+      $("#mpIn", p).onchange = (e) => { const v = parseInt(e.target.value, 10); if (isNaN(v) || v === S.state.merit_points) unqueue((r) => r.op === "merit_points"); else enqueue({ op: "merit_points", points: v }); };
+    },
+  },
+
   items: {
     html() {
       const s = S.state, c = S.catalog, ui = S.ui;
@@ -645,9 +776,14 @@ const TABS = {
           ${it.rare ? '<span class="tag">Rare</span>' : ""}${it.ex ? '<span class="tag">Ex</span>' : ""}${it.level ? `<span class="tag">Lv${it.level}</span>` : ""}
           ${it.stack > 1 ? `<span class="muted small">stack ${it.stack}</span>` : ""}</span>
           ${it.blocked ? `<span class="muted small">${esc(it.blocked)}</span>` : `<button data-add="${it.id}" data-label="${esc(it.name)}" data-rare="${it.rare ? 1 : 0}">Add</button>`}</div>`).join("");
-      return `<h2>Items &amp; Gil</h2>
+      return `<h2>Items, Gil &amp; Points</h2>
         <div class="card"><div class="row"><label>Gil <input id="gilIn" type="number" min="0" max="999999999" style="width:150px" value="${gq ? gq.amount : s.gil}"></label>
           <span class="muted small">Gil is carried, not stored: it lives in the inventory only (0 – 999,999,999).</span></div></div>
+        <div class="card"><h3>Points</h3>
+          ${[...new Set(c.points.map((x) => x.group))].map((g) => `<h4>${esc(g)}</h4><div class="grid3">${c.points.filter((x) => x.group === g).map((x) => {
+            const q = queued((r) => r.op === "set_points" && r.column === x.column);
+            return `<label>${esc(x.name)} <input type="number" min="0" max="${c.points_max}" style="width:110px" data-pt="${x.column}" value="${q ? q.amount : s.points[x.column]}">${q ? ' <span class="tag pend">pending</span>' : ""}</label>`; }).join("")}</div>`).join("")}
+          <p class="muted small">Balances the game counts and spends (0 – ${num(c.points_max)}). Spending them still goes through the game's NPCs.</p></div>
         <div class="card"><h3>Give items</h3><div class="row">
           <input id="itemQ" type="search" placeholder="search items (2+ letters)" value="${esc(ui.itemQ || "")}">
           <label>Qty <input id="itemQty" type="number" min="1" value="${ui.itemQty || 1}"></label>
@@ -659,6 +795,11 @@ const TABS = {
     bind(p) {
       const s = S.state;
       $("#gilIn", p).onchange = (e) => { const v = parseInt(e.target.value, 10); if (isNaN(v) || v === s.gil) unqueue((r) => r.op === "set_gil"); else enqueue({ op: "set_gil", amount: v }); };
+      p.querySelectorAll("[data-pt]").forEach((inp) => inp.onchange = () => {
+        const col = inp.dataset.pt, v = parseInt(inp.value, 10);
+        if (isNaN(v) || v === s.points[col]) unqueue((r) => r.op === "set_points" && r.column === col);
+        else enqueue({ op: "set_points", column: col, amount: v });
+      });
       $("#itemQty", p).onchange = (e) => S.ui.itemQty = Math.max(1, parseInt(e.target.value, 10) || 1);
       $("#itemBag", p).onchange = (e) => S.ui.itemBag = +e.target.value;
       $("#itemQ", p).oninput = (e) => {
@@ -746,13 +887,19 @@ const TABS = {
     html() {
       const s = S.state, c = S.catalog, ui = S.ui;
       const owned = new Set(s.key_items), text = (ui.kText || "").toLowerCase(), only = !!ui.kOwned;
-      const list = c.key_items.filter((k) => (!only || owned.has(k.id)) && (!text || k.name.toLowerCase().includes(text)));
+      const later = !!ui.kLater, cat = ui.kCat || "";
+      const pool = c.key_items.filter((k) => (later || k.era || owned.has(k.id)));
+      const counts = {}; pool.forEach((k) => { counts[k.cat] = (counts[k.cat] || 0) + 1; });
+      const list = pool.filter((k) => (!only || owned.has(k.id)) && (!cat || k.cat === cat) && (!text || k.name.toLowerCase().includes(text)));
       const shown = list.slice(0, 500);
       return `<h2>Key Items <span class="muted small">${owned.size} owned</span></h2>
-        <div class="row"><input id="kText" type="search" placeholder="search key items" value="${esc(ui.kText || "")}">
+        <div class="row"><select id="kCat"><option value="">all categories (${pool.length})</option>${c.ki_categories.filter((x) => counts[x]).map((x) => `<option ${x === cat ? "selected" : ""} value="${esc(x)}">${esc(x)} (${counts[x]})</option>`).join("")}</select>
+          <input id="kText" type="search" placeholder="search key items" value="${esc(ui.kText || "")}">
           <label><input type="checkbox" id="kOwned" ${only ? "checked" : ""}> owned only</label>
+          <label><input type="checkbox" id="kLater" ${later ? "checked" : ""}> show later expansions</label>
           <span class="muted small">${list.length}${list.length > shown.length ? ` (first ${shown.length} shown)` : ""}</span></div>
-        <p class="muted small">Key items are given as already seen. Some come from later expansions: the server simply ignores what it has no use for.</p>
+        <p class="muted small">Key items are given as already seen. Categories come from the scripts that use each one (a mission, a quest, a zone's events) or its kind
+          (maps, claim slips…). Ones from expansions this world doesn't have are hidden unless shown; the server ignores what it has no use for.</p>
         <div class="list">${shown.map((k) => {
           const q = queued((r) => r.op === "key_item" && r.ki === k.id);
           const has = q ? q.on : owned.has(k.id);
@@ -762,6 +909,8 @@ const TABS = {
     bind(p) {
       $("#kText", p).oninput = (e) => { S.ui.kText = e.target.value; clearTimeout(S.ui.t); S.ui.t = setTimeout(() => { render(); const i = $("#kText"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); };
       $("#kOwned", p).onchange = (e) => { S.ui.kOwned = e.target.checked; render(); };
+      $("#kLater", p).onchange = (e) => { S.ui.kLater = e.target.checked; render(); };
+      $("#kCat", p).onchange = (e) => { S.ui.kCat = e.target.value; render(); };
       p.querySelectorAll("[data-ki]").forEach((cb) => cb.onchange = () => {
         const ki = +cb.dataset.ki;
         if (cb.checked === S.state.key_items.includes(ki)) unqueue((r) => r.op === "key_item" && r.ki === ki);

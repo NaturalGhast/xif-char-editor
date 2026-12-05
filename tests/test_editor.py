@@ -314,6 +314,98 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.plan({"op": "set_skill", "skill": "great_axe", "level": 3})["errors"], [])
         self.assertTrue(self.plan({"op": "set_craft", "craft": 50, "level": 101})["errors"])
 
+    def test_weaponskill_follows_its_quest(self):
+        ws = self.svc.catalog()["weaponskills"][0]
+        q = ws["quest"]
+        self.svc.apply(self.char, [{"op": "weaponskill", "ws": ws["id"], "on": True}])
+        s = self.svc.state(self.char)
+        self.assertIn(ws["id"], s["weaponskills"])
+        self.assertEqual(s["quests"][q["log"]].get(q["id"]), "done")
+        r = self.svc.apply(self.char, [{"op": "set_quest", "log": q["log"], "quest": q["id"], "status": "none"}])
+        self.assertTrue(any("forgotten" in l["text"] for l in r["log"]))
+        self.assertNotIn(ws["id"], self.svc.state(self.char)["weaponskills"])
+
+    def test_warps_and_attachments(self):
+        cat = self.svc.catalog()
+        self.svc.apply(self.char, [{"op": "home_point", "point": "all", "on": True},
+                                   {"op": "survival_guide", "guide": "all", "on": True}])
+        s = self.svc.state(self.char)
+        self.assertEqual(len(s["home_points"]), len(cat["home_points"]))
+        self.assertEqual(len(s["survival_guides"]), len(cat["survival_guides"]))
+        conn = self.svc.db.connect()
+        cur = conn.cursor()
+        cur.execute("SELECT LENGTH(homepoints), LENGTH(survivals) FROM char_unlocks WHERE charid = ?", (self.char,))
+        self.assertEqual(cur.fetchone(), (56, 56))                         # the server's telepoint_t
+        conn.close()
+        first = cat["home_points"][0]["id"]
+        self.svc.apply(self.char, [{"op": "home_point", "point": first, "on": False}])
+        self.assertNotIn(first, self.svc.state(self.char)["home_points"])
+        # attachments need a Puppetmaster (bypassable)
+        p = self.plan({"op": "attachment", "item": "all", "on": True})
+        bypass = [e["req"] for e in p["errors"]]
+        self.assertTrue(all(b == "pup_unlocked" for b in bypass), p)
+        self.svc.apply(self.char, [{"op": "attachment", "item": "all", "on": True}], {"bypass": bypass})
+        got = self.svc.state(self.char)["attachments"]
+        self.assertEqual(len(got), len(cat["attachments"]))
+        self.svc.apply(self.char, [{"op": "attachment", "item": got[0], "on": False}])
+        self.assertEqual(self.svc.state(self.char)["attachments"], got[1:])
+
+    def test_points_and_send_home(self):
+        col = self.svc.catalog()["points"][0]["column"]
+        self.svc.apply(self.char, [{"op": "set_points", "column": col, "amount": 5000}])
+        self.assertEqual(self.svc.state(self.char)["points"][col], 5000)
+        self.assertTrue(self.plan({"op": "set_points", "column": col, "amount": 10_000_000})["errors"])
+        self.assertTrue(self.plan({"op": "set_points", "column": "gil", "amount": 1})["errors"])
+        if self.svc.state(self.char)["home"]["zone"]:
+            self.svc.apply(self.char, [{"op": "send_home"}])
+            self.assertTrue(self.svc.state(self.char)["home"]["at_home"])
+
+    def test_missions_ranks_and_allegiance(self):
+        cat = {l["id"]: l for l in self.svc.catalog()["mission_logs"]}
+        nation = self.svc.state(self.char)["nation"]
+        steps = cat[nation]["missions"]
+        self.assertGreater(len(steps), 10)
+        other = (nation + 1) % 3
+        self.assertTrue(self.plan({"op": "set_missions", "log": other, "done": 1})["errors"])    # another nation's
+        upto = next(i for i, m in enumerate(steps) if m["rank"] == 5) + 1
+        self.svc.apply(self.char, [{"op": "set_missions", "log": nation, "done": upto},
+                                   {"op": "set_missions", "log": 3, "done": 2}])             # Rise of the Zilart
+        s = self.svc.state(self.char)
+        self.assertEqual(s["ranks"][nation], 5)
+        self.assertEqual(s["rank_points"], 0)
+        self.assertEqual((s["missions"][nation]["done"], s["missions"][nation]["current"]), (upto, None))
+        self.assertEqual(s["missions"][3]["done"], 2)
+        self.assertTrue(s["missions"][3]["current"].startswith(cat[3]["missions"][2]["number"]))
+        self.svc.apply(self.char, [{"op": "set_missions", "log": nation, "done": 0}])
+        self.assertEqual(self.svc.state(self.char)["ranks"][nation], 1)
+        # allegiance: no mission under way, so it just changes
+        p = self.plan({"op": "set_nation", "nation": other})
+        self.assertEqual(p["errors"], [], p)
+        self.svc.apply(self.char, [{"op": "set_nation", "nation": other}])
+        self.assertEqual(self.svc.state(self.char)["nation"], other)
+        self.assertEqual(self.plan({"op": "set_missions", "log": other, "done": 1})["errors"], [])
+
+    def test_merit_caps(self):
+        cat = next(c for c in self.svc.catalog()["merit_categories"] if not c["job"] and len(c["merits"]) > 1)
+        m = cat["merits"][0]
+        p = self.plan({"op": "set_merit", "merit": m["id"], "upgrades": 1})
+        if self.svc.state(self.char)["levels"] and max(self.svc.state(self.char)["levels"].values()) < 75:
+            self.assertEqual(p["errors"][0]["req"], "merit_level")
+        lvl = {"op": "set_level", "job": "WAR", "level": 75}
+        self.assertTrue(self.plan(lvl, {"op": "set_merit", "merit": m["id"], "upgrades": m["max"] + 1})["errors"])
+        if sum(x["max"] for x in cat["merits"]) > cat["max"]:             # the category's shared cap is hard too
+            p = self.plan(lvl, *[{"op": "set_merit", "merit": x["id"], "upgrades": x["max"]} for x in cat["merits"]])
+            self.assertTrue(p["errors"])
+            self.assertNotIn("req", p["errors"][0])
+        mp = self.svc.catalog()["max_merit_points"]
+        self.assertTrue(self.plan(lvl, {"op": "merit_points", "points": mp + 1})["errors"])
+        self.svc.apply(self.char, [lvl, {"op": "set_merit", "merit": m["id"], "upgrades": m["max"]},
+                                   {"op": "merit_points", "points": mp}])
+        s = self.svc.state(self.char)
+        self.assertEqual((s["merits"].get(str(m["id"])), s["merit_points"]), (m["max"], mp))
+        self.svc.apply(self.char, [{"op": "set_merit", "merit": m["id"], "upgrades": 0}])
+        self.assertNotIn(str(m["id"]), self.svc.state(self.char)["merits"])
+
     def test_refused_edit_writes_nothing(self):
         with self.assertRaises(EditorError):
             self.svc.apply(self.char, [{"op": "set_gil", "amount": 5}, {"op": "set_level", "job": "PLD", "level": 75}])

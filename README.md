@@ -2,7 +2,7 @@
 
 By **NaturalGhast**
 
-A character editor for **XI Forever Offline**, the single-player world you run on your own PC. Change job levels, unlock jobs and features, learn spells, raise skills and crafts, hand out items and gil, set fame and quests, rename your character and change their looks. Each change follows the game's own rules, so the character still loads and plays normally.
+A character editor for **XI Forever Offline**, the single-player world you run on your own PC. Change job levels, unlock jobs and features, learn spells and weapon skills, raise skills and crafts, set missions and merits, hand out items, gil and points, set fame and quests, rename your character and change their looks. Each change follows the game's own rules, so the character still loads and plays normally.
 
 It edits **your own offline world only**. It never connects to the retail game or to Square Enix's servers.
 
@@ -22,7 +22,7 @@ Windows SmartScreen may warn the first time, since the exe isn't code-signed: cl
 
 1. In the XI Forever launcher, **STOP** the world if it's running. The editor won't write while the game server runs: the server keeps characters in memory and would overwrite the edit.
 2. Start `XIForeverCharEditor.exe`. It finds your XI Forever Offline folder by itself, or asks for it once.
-3. If the database isn't running, press **Start database**. The editor starts it the way the launcher does, and stops it again when you close the window.
+3. The editor needs the world's database running, since that's where characters live. If it isn't, press **Start database**: the editor starts it the way the launcher does, and stops it again when you close the window. A database the launcher started stays running.
 4. Pick a character. Make your changes in the tabs: they line up under **Pending changes**, each one showing what it will do. Nothing is written yet.
 5. Press **Apply**. The editor first saves a backup of the character, then writes everything in one go.
 
@@ -32,17 +32,19 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 
 | Tab | What |
 |---|---|
-| Identity | Name, race and gender, face (picked from the character creation portraits), size. |
+| Identity | Name, race and gender, face (picked from the character creation portraits), size. Allegiance (nation). Send the character back to its home point. |
 | Jobs | Level of every job, unlocking and locking jobs, main and support job. |
-| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals. |
+| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals, Home Point and Survival Guide warps, automaton attachments. |
 | Spells | Single spells, or every spell the levels allow, for all jobs or for one job. |
-| Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Craft levels and guild ranks. |
-| Items & Gil | Give items to any bag, remove items, set gil. |
+| Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Quest weapon skills. Craft levels and guild ranks. |
+| Missions | How far the nation's story, Rise of the Zilart and Treasures of Aht Urhgan are done, with the nation rank and titles they give. |
+| Merits | Merit upgrades and unspent merit points. |
+| Items & Points | Give items to any bag, remove items, set gil. Conquest points, Imperial Standing, assault points, Zeni and guild points. |
 | Fame | San d'Oria, Bastok, Windurst and Norg fame levels. |
 | Quests | Any quest of the world's era: not started, in progress or complete. |
-| Key Items, Titles | Give or take key items. Earn titles and choose the one shown. |
+| Key Items, Titles | Give or take key items, sorted into categories (maps, claim slips, each mission and quest line…). Earn titles and choose the one shown. |
 
-**Never edited:** stats (HP, MP, STR…), merits and missions. The server works stats out from race, jobs, levels and gear.
+**Never edited:** stats (HP, MP, STR…), which the server works out from race, jobs, levels, merits and gear; and Chains of Promathia missions, which keep their progress in steps inside each mission.
 
 ## How it keeps characters valid
 
@@ -61,11 +63,16 @@ And raising a job past the level cap does the Limit Break quests on the way.
 - a single spell needs a job at its learn level;
 - a Rare item can be held only once;
 - each Gobbiebag part needs a Jeuno fame level;
-- the Mog Sack grows only up to the inventory's size.
+- the Mog Sack grows only up to the inventory's size;
+- automaton attachments need the Puppetmaster job unlocked;
+- merits need a job at the level cap;
+- allegiance changes only with no nation mission under way.
 
 **Hard limits are never bypassed:**
 - the world's era (only its expansions, jobs and quests) and its level cap;
 - skill caps: a skill goes no higher than the best cap among the character's jobs at their levels; crafts stop at 100 (Veteran);
+- merit caps: each merit's own maximum, the upgrades a category shares, and `MAX_MERIT_POINTS` unspent;
+- only the character's own nation's missions;
 - bag room, and bags never shrink below an item they hold;
 - currencies, linkshells, and gear above the level cap can't be given;
 - name rules: 3–15 letters, unique in the world;
@@ -92,14 +99,22 @@ A hardcore character can be edited, with a warning.
 | Items | Stacks fill up to the item's stack size. A Rare item can be held only once. Rechargeable items start with full charges. Gil (0–999,999,999) lives in the inventory only. |
 | Fame | Set by fame level 1–9, using the server's own table (`scripts\data\fame.lua`). Jeuno and Selbina/Rabao follow from the three nations, as the server works them out. |
 | Quests | Quests that unlock something stay in step with it: job unlocks, Limit Breaks, support jobs, Mog House exits. A quest's progress is cleared when its flag changes. Other quest rewards (items, gil, fame) are not given. |
-| Key items, titles | Key items are given as already seen. |
+| Key items, titles | Key items are given as already seen. Categories come from the scripts that use each one (a mission, a quest line, a zone's events) or its kind (maps, claim slips, gestures…). Key items of later expansions are hidden unless shown. |
 | Skills | Each job's rank in a skill (A+ … G) and the cap per rank and level come from the world's `server\data\skills.yaml`, with the era module's changes (`server\modules\era\data\skills.yaml`: the ranks from before the 2014–2015 updates). A skill goes up to the highest cap among the character's jobs at their current levels, as skill gained on one job stays. "Every skill to its cap" runs after the level changes in the same batch and only raises. The automaton's skills are left out. |
 | Crafts | Fishing and the eight crafts, 0–100. The guild rank goes with the level (Amateur up to 10 … Veteran 91–100), as the guild tests would have given it. Crafts above `CRAFT_COMMON_CAP` share `CRAFT_SPECIALIZATION_POINTS` (`server\settings\map.lua`). Expert (110) needs a later mini-quest and is left out. |
+| Weapon skills | The quest weapon skills (Steel Cyclone, Mercy Stroke…). Learning one flags its quest complete; flagging the quest does the same the other way. |
+| Missions | Done in order from the first: the missions are flagged complete, their progress variables cleared, and the next one becomes current (a nation's next mission is taken from a gate guard). The nation rank is the highest the done missions give, rank points reset. Titles are given; key items and gil are not. |
+| Merits | Each merit up to its own maximum and its category's shared one, from the world's `server\data\merits.yaml` with the era module's changes. Merits of jobs outside the era are left out. The merit points upgrades cost aren't taken. |
+| Points | 0 to 9,999,999 each, only those of the era's expansions. |
+| Allegiance | The game charges gil for a change of allegiance at rank 1–3; that isn't charged here. Rank points reset and Expeditionary Force insignias are taken, as the game does. |
+| Send home | Moves the character to its home point, as returning home after a KO would. Useful when it is stuck. |
+| Warps | Home Points and Survival Guides of the era, registered one by one or all at once. |
+| Automaton | Attachments are unlocked or locked; the automaton's frames and heads are left alone. (ToAU) |
 | Name, race, looks | Race decides gender. Faces 1A–8B, size S/M/L. A backup only restores under the name it was made with: to undo a rename with a backup, rename back first. |
 | Gobbiebag | Parts I–X: the quests are flagged and the inventory and satchel grow 5 slots per part, never below the world's `START_INVENTORY`. |
 | Mog Locker | Never opened, lease run out, or leased for a number of days or for good, Al Zahbi only or all areas. Opening it gives 30 slots. (ToAU) |
 | Mog Sack | Not bought, or 30–80 slots. The 9,980 gil it costs in the game isn't charged. |
-| Warps | Outpost warps of the character's nation; the six runic portals (ToAU). Using them still needs what the game asks: the region in allied hands, assault orders or a permit. |
+| Outposts, runic portals | Outpost warps of the character's nation; the six runic portals (ToAU). Using them still needs what the game asks: the region in allied hands, assault orders or a permit. |
 
 </details>
 

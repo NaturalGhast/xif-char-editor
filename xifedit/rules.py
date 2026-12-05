@@ -158,6 +158,37 @@ CRAFT_RANKS = ("Amateur", "Recruit", "Initiate", "Novice", "Apprentice", "Journe
 CRAFT_MAX = 100
 SPECIALIZED_CRAFTS = range(49, 57)        # the crafts that share specialization points (not fishing)
 
+# ----- 1.1: weapon skills, warps, attachments, points, missions, merits -----
+WS_BLOB = 16                              # chars.weaponskills: xi::bitset<128>, bit = wsUnlock id
+TELEPOINT_BLOB = 56                       # char_unlocks.homepoints / survivals: uint32 access[4] + int32 menu[10]
+ATTACH_BLOB = 36                          # char_pet.unlocked_attachments: heads, frames, 2 unused, uint32 bits[8]
+MISSION_LOGS_TOTAL, MISSION_LOG_SIZE = 15, 70   # chars.missions: per log uint16 current, upper, lower, bool done[64]
+MISSION_NONE = 0xFFFF
+NATIONS = ("San d'Oria", "Bastok", "Windurst")
+RANK_COLUMNS = ("rank_sandoria", "rank_bastok", "rank_windurst")
+# char_points columns of the era: (column, label, era switch, group). 0 .. POINTS_MAX each.
+POINTS = (("sandoria_cp", "San d'Oria conquest points", "BASE", "Conquest"),
+          ("bastok_cp", "Bastok conquest points", "BASE", "Conquest"),
+          ("windurst_cp", "Windurst conquest points", "BASE", "Conquest"),
+          ("imperial_standing", "Imperial Standing", "TOAU", "Aht Urhgan"),
+          ("leujaoam_assault_point", "Leujaoam assault points", "TOAU", "Aht Urhgan"),
+          ("mamool_assault_point", "Mamool Ja assault points", "TOAU", "Aht Urhgan"),
+          ("lebros_assault_point", "Lebros assault points", "TOAU", "Aht Urhgan"),
+          ("periqia_assault_point", "Periqia assault points", "TOAU", "Aht Urhgan"),
+          ("ilrusi_assault_point", "Ilrusi assault points", "TOAU", "Aht Urhgan"),
+          ("nyzul_isle_assault_point", "Nyzul Isle assault points", "TOAU", "Aht Urhgan"),
+          ("zeni_point", "Zeni", "TOAU", "Aht Urhgan"),
+          ("guild_fishing", "Fishing guild points", "BASE", "Guild points"),
+          ("guild_woodworking", "Woodworking guild points", "BASE", "Guild points"),
+          ("guild_smithing", "Smithing guild points", "BASE", "Guild points"),
+          ("guild_goldsmithing", "Goldsmithing guild points", "BASE", "Guild points"),
+          ("guild_weaving", "Clothcraft guild points", "BASE", "Guild points"),
+          ("guild_leathercraft", "Leathercraft guild points", "BASE", "Guild points"),
+          ("guild_bonecraft", "Bonecraft guild points", "BASE", "Guild points"),
+          ("guild_alchemy", "Alchemy guild points", "BASE", "Guild points"),
+          ("guild_cooking", "Cooking guild points", "BASE", "Guild points"))
+POINTS_MAX = 9_999_999
+
 NAME_RE = re.compile(r"^[A-Z][a-z]{2,14}$")
 
 
@@ -187,6 +218,11 @@ def _read(path):
             return handle.read()
     except OSError:
         return ""
+
+
+def _setting(text, name, default):
+    m = re.search(r"^\s*" + name + r"\s*=\s*(-?\d+)", text, re.M)
+    return int(m.group(1)) if m else default
 
 
 def _enum(text):
@@ -226,6 +262,7 @@ class Rules:
         self.quests, self.quest_ids = self._quests(os.path.join(server_dir, "scripts", "globals", "quests.lua"))
         self.fame_points = self._fame(os.path.join(server_dir, "scripts", "data", "fame.lua"))
         self.skill_ranks, self.skill_caps = self._skills(server_dir)
+        self._more(server_dir, mapset)
         # map.lua: craft levels (x 10) above the common cap draw on points shared by all crafts
         self.craft_common_cap = setting(mapset, "CRAFT_COMMON_CAP", 700)
         self.craft_specialization_points = setting(mapset, "CRAFT_SPECIALIZATION_POINTS", 400)
@@ -256,23 +293,57 @@ class Rules:
             by_log[log].sort()
         return by_log, ids
 
+    def _more(self, server_dir, mapset):
+        """Weapon skill quests, warps, attachments, missions, merits and key item categories (gamedata.py)."""
+        from . import gamedata as G
+        scripts = os.path.join(server_dir, "scripts")
+        kit = os.path.dirname(os.path.normpath(server_dir))
+        zone_ids = G.zones(scripts)
+        self.ws_quests = [w for w in G.weapon_skill_quests(scripts, self.quest_ids) if self.quest_log_in_era(w[2][0])]
+        self.home_points = [(i, n) for i, n, era in G.home_points(scripts, zone_ids) if self.eras.get(era, False)]
+        self.survival_guides = [(s, b, n) for s, b, n, era in G.survival_guides(scripts, zone_ids) if self.eras.get(era, False)]
+        self.attachments = {i: n for i, (n, later) in G.attachments(kit).items() if not later or self.eras.get("SOA")}
+        self.missions = {log: rows for log, rows in G.missions(scripts).items() if self.eras.get(G.MISSION_LOGS[log][2], False)}
+        self.mission_logs = {log: G.MISSION_LOGS[log][1] for log in self.missions}
+        cats = G.merits(self._module_files(server_dir, "merits.yaml"))
+        self.merit_categories = []
+        for c in cats:
+            job = c["key"].split("_group_")[0].upper() if "_group_" in c["key"] else None
+            if job and (job not in JOBS or not self.job_in_era(JOBS.index(job) + 1)):
+                continue
+            rows = [m for m in c["merits"] if m["max"] > 0 and (not m["jobs"] or any(
+                j.upper() in JOBS and self.job_in_era(JOBS.index(j.upper()) + 1) for j in m["jobs"]))]
+            if c["max"] > 0 and rows:
+                self.merit_categories.append({**c, "merits": rows, "job": JOBS.index(job) + 1 if job else None})
+        self.max_merit_points = _setting(mapset, "MAX_MERIT_POINTS", 30)
+        self.ki_categories = G.key_item_categories(scripts, self.key_items)
+        text = _read(os.path.join(scripts, "globals", "expeditionary_force.lua"))
+        block = re.search(r"local regionKITable\s*=\s*\{(.*?)\}", text, re.S)
+        self.ef_insignias = [self.key_items[n] for n in re.findall(r"xi\.keyItem\.([A-Z0-9_]+)", block.group(1))
+                             if n in self.key_items] if block else []
+
     @staticmethod
-    def _skills(server_dir):
-        """Skill ranks per job ({skill key: {job id: rank}}) and caps ({level: {rank: cap}}) from data/skills.yaml,
-        with the patches of the modules modules/init.txt loads (the era module's skills.yaml puts back the ranks
-        from before the 2014-2015 updates), as the server merges them."""
-        ranks, caps = {}, {}
-        files = [os.path.join(server_dir, "data", "skills.yaml")]
+    def _module_files(server_dir, filename):
+        """data/<filename> and the same file in each data folder modules/init.txt loads, in that order."""
+        files = [os.path.join(server_dir, "data", filename)]
         modules = os.path.join(server_dir, "modules")
         for line in _read(os.path.join(modules, "init.txt")).splitlines():
             entry = line.split("#", 1)[0].strip().strip("/")
             if not entry:
                 continue
             for folder in (entry, entry + "/data") if "/data" not in entry else (entry,):
-                path = os.path.join(modules, *folder.split("/"), "skills.yaml")
+                path = os.path.join(modules, *folder.split("/"), filename)
                 if os.path.isfile(path) and path not in files:
                     files.append(path)
-        for path in files:
+        return files
+
+    @staticmethod
+    def _skills(server_dir):
+        """Skill ranks per job ({skill key: {job id: rank}}) and caps ({level: {rank: cap}}) from data/skills.yaml,
+        with the patches of the modules modules/init.txt loads (the era module's skills.yaml puts back the ranks
+        from before the 2014-2015 updates), as the server merges them."""
+        ranks, caps = {}, {}
+        for path in Rules._module_files(server_dir, "skills.yaml"):
             section = None
             for line in _read(path).splitlines():
                 head = re.match(r"^  (ranks|caps):\s*$", line)
