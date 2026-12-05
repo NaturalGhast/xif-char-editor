@@ -43,6 +43,22 @@ SPELL_SQL = (
     "INSERT INTO `spell_list` VALUES (144,'fire',0x0000000100000000000000000000000000000000000000,2,1,@ELEMENT_FIRE,0,4,@SKILL_ELEMENTAL,7,500,2000,2,252,144,2000,0,10,1.00,0,0,0,200,0,NULL,NULL,0);\n"
     "INSERT INTO `spell_list` VALUES (298,'titan',0x0000000000000000000000000000014C0000000000000,3,0,0,0,1,@SKILL_SUMMONING,15,5000,9000,0,0,298,2000,0,0,1.00,0,0,0,200,0,NULL,NULL,0);\n")
 
+QUESTS_LUA = """xi.quest.area =
+{
+    [xi.quest.area[xi.questLog.SANDORIA]] =
+    {
+        A_KNIGHTS_TEST                  = 29, -- + Converted
+        OLD_WOUNDS                      = 102, -- + Converted
+    },
+    [xi.quest.area[xi.questLog.AHT_URHGAN]] =
+    {
+        THE_BEAST_WITHIN                = 40,
+    },
+}
+"""
+KEY_ITEMS_LUA = "xi.keyItem =\n{\n    NONE                = 0,\n    ZERUHN_REPORT       = 1,\n    JOB_GESTURE_PALADIN = 1744,\n}\n"
+TITLES_LUA = "xi.title =\n{\n    NONE                    = 0,\n    TRIED_AND_TESTED_KNIGHT = 209,\n    DARK_SIDER = 210,\n}\n"
+
 # the head of item_basic.sql: the auction house categories, named in their comments, end at @GENERAL_TYPE
 HEADER = """SET @NONE = 0; -- Zero means does not appear in AH at all
 SET @SWORD = 3; -- Weapons->Sword
@@ -78,6 +94,10 @@ class ServerModuleTests(unittest.TestCase):
             xi.title = { TRIED_AND_TESTED_KNIGHT = 209, RAINBOW_WEAVER = 300, DARK_SIDER = 210 }
             xi.magic = { spell = { CARBUNCLE = 296 } }
             xi.wsUnlock = { SAVAGE_BLADE = 5 }
+            xi.mission = { id = { sandoria = { SMASH_THE_ORCISH_SCOUTS = 0, BAT_HUNT = 1, SAVE_THE_CHILDREN = 2,
+                                               JOURNEY_TO_BASTOK = 20 }, bastok = { THE_ZERUHN_REPORT = 0 } } }
+            xi.keyItem.ARAGONEU_EF_INSIGNIA = 900
+            xi.data = { fame = { rankPoints = { 0, 50, 125, 225, 325, 425, 488, 550, 613 } } }
             xi.settings.map = { CRAFT_COMMON_CAP = 600, CRAFT_SPECIALIZATION_POINTS = 400 }
             commands = {}
             xi.module.registerCommand = function(name, cmd) commands[name] = cmd end
@@ -141,6 +161,43 @@ class ServerModuleTests(unittest.TestCase):
                 function p:getAutomatonName() return 'x' end
                 function p:getPet() return nil end
                 function p:delSpell(sp) self.spells[sp] = nil end
+                p.nation, p.ranks3, p.rankPoints, p.title, p.fame = 0, { [0] = 1, [1] = 1, [2] = 1 }, 300, 0, {}
+                p.questsActive, p.missionDone, p.current, p.mstatus, p.cleared = {}, {}, {}, {}, {}
+                function p:getNation() return self.nation end
+                function p:setNation(n) self.nation = n end
+                function p:getRank(n) return self.ranks3[n] end
+                function p:setRank(r) self.ranks3[self.nation] = r end
+                function p:getRankPoints() return self.rankPoints end
+                function p:setRankPoints(n) self.rankPoints = n end
+                function p:getTitle() return self.title end
+                function p:setTitle(t) self.title = t; self.titles[t] = true end
+                function p:hasTitle(t) return self.titles[t] == true end
+                function p:getFame(a) return self.fame[a] or 0 end
+                function p:setFame(a, n) self.fame[a] = n end
+                function p:delKeyItem(k) self.kis[k] = nil end
+                function p:getQuestStatus(log, id)
+                    if self.quests[log .. ':' .. id] then return 2 end
+                    if self.questsActive[log .. ':' .. id] then return 1 end
+                    return 0
+                end
+                function p:addQuest(log, id) self.questsActive[log .. ':' .. id] = true end
+                local del = p.delQuest
+                function p:delQuest(log, id) del(self, log, id); self.questsActive[log .. ':' .. id] = nil end
+                function p:clearVarsWithPrefix(prefix) self.cleared[#self.cleared + 1] = prefix end
+                function p:getCurrentMission(log) return self.current[log] or 65535 end
+                function p:hasCompletedMission(log, id) return self.missionDone[log .. ':' .. id] == true end
+                function p:addMission(log, id) self.current[log] = id end
+                function p:completeMission(log, id)
+                    if self.current[log] ~= id then return end       -- as the game: only the current mission
+                    self.missionDone[log .. ':' .. id] = true
+                    if log <= 2 then self.current[log] = nil end
+                end
+                function p:delMission(log, id)
+                    if self.current[log] == id then self.current[log] = nil end
+                    self.missionDone[log .. ':' .. id] = nil
+                end
+                function p:setMissionStatus(log, v) self.mstatus[log] = v end
+                function p:getMissionStatus(log) return self.mstatus[log] or 0 end
                 p.skills, p.ranks, p.ws, p.spellCalls = {}, {}, {}, 0
                 local caps = { [4] = { [12] = 3, [36] = 3, [37] = 2 }, [5] = { [3] = 2, [36] = 2 } }   -- per level
                 function p:getMaxSkillLevel(level, job, id) return math.floor((caps[job] and caps[job][id] or 0) * level) end
@@ -202,11 +259,22 @@ class ServerModuleTests(unittest.TestCase):
                                 "xifedit:skills|3=0/36,12=0/111,36=0/111,37=0/74",
                                 "xifedit:crafts|60/40,48=0,49=0,50=0,51=0,52=0,53=0,54=0,55=0,56=0",
                                 "xifedit:ws|SAVAGE_BLADE=0", "xifedit:eras|",
+                                "xifedit:nation|0|1,1,1|300|0|sandoria=0/1,bastok=0/1,windurst=0/1,norg=0/1",
                                 "xifedit:rules|75|50,55,60,65,70,75|999999999", "xifedit:end|state"])
 
     # ---- the edits
     def player(self):
         return self.lua.eval("make_player(false)")
+
+    @staticmethod
+    def joined(said):
+        """The first answer with the "more|" lines that carry it on, as the add-on joins them."""
+        text = said[0]
+        for more in said[1:]:
+            if not more.startswith("xifedit:more|"):
+                break
+            text += " " + more[len("xifedit:more|"):]
+        return text
 
     def test_gil(self):
         p = self.player()
@@ -433,6 +501,63 @@ class ServerModuleTests(unittest.TestCase):
         self.assertIsNone(p.ws[5])
         self.assertIsNone(p.quests["0:41"])
         self.assertTrue(self.run_cmd("ws ASURAN_FISTS on", player=p)[0].startswith("xifedit:error|No quest of this world teaches"))
+
+    def test_quests_keep_their_game_state_in_step(self):
+        p = self.player()
+        said = self.run_cmd("quest 0 60 done", player=p)                 # A Knight's Test: Paladin's quest
+        self.assertTrue(said[0].startswith("xifedit:done|Quest 'A Knights Test' flagged complete (its progress variables are cleared). PLD unlocked (its quest was flagged complete)."), said[0])
+        self.assertTrue(p.unlocked[7])
+        self.assertIn("Quest[0][60]", list(p.cleared.values()))
+        self.assertIn("locking a job again", self.run_cmd("quest 0 60 none", player=p)[0])
+        self.assertTrue(self.run_cmd("quest 3 128 done", player=p)[0].startswith("xifedit:need|Breaking the limit to 55"))
+        p.levels[4] = 50
+        self.assertIn("Level cap 50 -> 55", self.run_cmd("quest 3 128 done", player=p)[0])
+        self.assertEqual(p.cap, 55)
+        self.assertIn("Weapon skill Savage Blade learned", self.run_cmd("quest 0 41 done", player=p)[0])
+        self.assertTrue(p.ws[5])
+        self.assertEqual(self.run_cmd("quest 0 41 active", player=p)[0],
+                         "xifedit:done|Quest 'Old Wounds' flagged in progress. Weapon skill Savage Blade forgotten (its quest teaches it).")
+        self.assertEqual(p.getQuestStatus(p, 0, 41), 1)
+        self.assertTrue(self.run_cmd("quest 7 1 done", player=p)[0].startswith("xifedit:error|That quest log is not in this world's era"))
+        said = self.run_cmd("query quests 0", player=p)
+        self.assertEqual(said, ["xifedit:qs|log=0,41=1,60=2", "xifedit:end|query"])
+
+    def test_missions_done_through_with_rank(self):
+        p = self.player()
+        said = self.run_cmd("missions 0 3", player=p)
+        self.assertEqual(self.joined(said), "xifedit:done|San d'Oria missions: done through 1-3 Save the Children (3 of 3). "
+                                  "San d'Oria rank 1 -> 2 (it comes with those missions; rank points reset to 0).")
+        self.assertTrue(p.missionDone["0:2"] and p.ranks3[0] == 2 and p.rankPoints == 0)
+        p.missionDone["0:20"] = True                                       # a journey step: it follows 2-3
+        self.run_cmd("missions 0 1", player=p)
+        self.assertIsNone(p.missionDone["0:1"])
+        self.assertIsNone(p.missionDone["0:20"])
+        self.assertEqual(p.ranks3[0], 1)
+        self.assertIn("only its own nation's missions", self.run_cmd("missions 1 1", player=p)[0])
+        self.assertEqual(self.run_cmd("query missions 0", player=p),
+                         ["xifedit:ms|log=0,1:1:1-1:Smash the Orcish Scouts,2:0:1-2:Bat Hunt,3:0:1-3:Save the Children",
+                          "xifedit:end|query"])
+
+    def test_nation_fame_key_items_titles(self):
+        p = self.player()
+        p.kis[900] = True
+        said = self.run_cmd("nation 1", player=p)
+        self.assertEqual(self.joined(said), "xifedit:done|Allegiance San d'Oria -> Bastok (the game charges 40,000 gil at that "
+                                  "rank; not charged here). Rank points reset to 0, as a change of "
+                                  "allegiance does. 1 expeditionary force insignia taken away (they end with the allegiance).")
+        p.current[1] = 3
+        self.assertTrue(self.run_cmd("nation 2", player=p)[0].startswith("xifedit:need|You have a Bastok mission under way"))
+        self.assertTrue(self.run_cmd("nation 2 force", player=p)[0].startswith("xifedit:done|Allegiance Bastok -> Windurst"))
+        self.assertEqual(self.run_cmd("fame bastok 5", player=p)[0], "xifedit:done|Bastok fame 0 -> 325 points (level 5).")
+        self.assertEqual(p.fame[1], 325)
+        self.assertEqual(self.run_cmd("fame norg 9", player=p)[0], "xifedit:done|Norg fame 0 -> 613 points (level 9).")
+        self.assertEqual(self.run_cmd("ki 1744 on", player=p)[0], "xifedit:done|Key item 'Job Gesture Paladin' given.")
+        self.assertEqual(self.run_cmd("ki 1744 off", player=p)[0], "xifedit:done|Key item 'Job Gesture Paladin' taken away.")
+        self.assertTrue(self.run_cmd("ki 4 on", player=p)[0].startswith("xifedit:error|Unknown key item"))
+        self.assertEqual(self.run_cmd("title 209 show", player=p)[0],
+                         "xifedit:done|Title 'Tried And Tested Knight' earned. Shown title set to 'Tried And Tested Knight'.")
+        self.assertEqual(self.run_cmd("query titles", player=p), ["xifedit:ti|cur=209,209", "xifedit:end|query"])
+        self.assertEqual(self.run_cmd("query kis", player=p), ["xifedit:kis|", "xifedit:end|query"])
 
     def test_give_without_the_item_list(self):
         self.module.paths["items"] = self.items.name + ".missing"     # read at the first give: there is none
@@ -742,6 +867,70 @@ class AddonTests(unittest.TestCase):
         self.assertEqual(self.sent(lua)[-1], "!xifedit skill 12 15")
         lua.execute("hear({ 'done|Staff skill 10 -> 15.' }); state()")
         self.assertEqual(self.sent(lua)[-1], "!xifedit craft 50 45")
+
+    def world(self):
+        """An Ashita folder next to a world's server folder, with the files the window reads."""
+        root = tempfile.mkdtemp()
+        for folder in ("server/sql", "server/scripts/globals", "server/scripts/enum", "Ashita"):
+            os.makedirs(os.path.join(root, folder))
+        for rel, text in (("server/sql/item_basic.sql", ITEM_SQL), ("server/scripts/globals/quests.lua", QUESTS_LUA),
+                          ("server/scripts/enum/key_item.codegen.lua", KEY_ITEMS_LUA),
+                          ("server/scripts/enum/title.codegen.lua", TITLES_LUA)):
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return self.window(os.path.join(root, "Ashita") + os.sep)
+
+    def test_quests_tab_asks_for_its_log_and_queues(self):
+        lua = self.world()
+        lua.execute("hear({ 'eras|ROTZ,COP' }); state(); frame({ 'Quests' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query quests 0")
+        lua.execute("hear({ 'qs|log=0,29=2', 'end|query' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("A Knights Test", drawn)
+        self.assertIn("Old Wounds", drawn)
+        self.assertNotIn("Aht Urhgan", drawn)                            # not in this era
+        lua.execute("frame({ 'Complete##xifedit_q0_102done' }); frame()")
+        self.assertIn("1. Quest 'Old Wounds' -> complete", list(lua.globals().drawn.values()))
+        lua.execute("frame({ 'Apply' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit quest 0 102 done")
+        lua.execute("hear({ 'done|Quest flagged complete.' }); state(); frame()")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query quests 0")  # asked again after the change
+
+    def test_nation_and_missions_tab(self):
+        lua = self.world()
+        lua.execute("hear({ 'nation|0|2,1,1|300|0|sandoria=325/5,bastok=0/1,windurst=0/1,norg=0/1' }); state()")
+        lua.execute("frame({ 'Nation & missions' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query missions 0")
+        lua.execute("hear({ 'ms|log=0,1:1:1-1:Smash the Orcish Scouts,2:0:1-2:Bat Hunt', 'end|query' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("1-1  Smash the Orcish Scouts", drawn)
+        self.assertIn("Ranks: San d'Oria 2, Bastok 1, Windurst 1. Rank points 300.", drawn)
+        lua.execute("frame({ 'Done through here##xifedit_m0_2', 'Bastok##xifedit_nat1' }); typed['##xifedit_famenorg'] = 4; frame(); typed = {}; frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("1. Allegiance San d'Oria -> Bastok", drawn)
+        self.assertIn("2. San d'Oria missions done through 1-2 Bat Hunt", drawn)
+        self.assertIn("3. Norg fame level 1 -> 4", drawn)                  # typed a frame later
+
+    def test_key_items_and_titles_tab(self):
+        lua = self.world()
+        lua.execute("frame({ 'Key items & titles' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query kis")
+        lua.execute("hear({ 'kis|1744', 'end|query' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("Job Gesture Paladin", drawn)
+        self.assertIn("Zeruhn Report", drawn)
+        self.assertNotIn("None", drawn)
+        lua.execute("frame({ 'Give##xifedit_ki1', 'Take away##xifedit_ki1744' }); frame({ 'Titles##xifedit_kvtitles' })")
+        self.assertEqual(self.sent(lua)[-1], "!xifedit query titles")
+        lua.execute("hear({ 'ti|cur=209,209', 'end|query' }); frame()")
+        lua.execute("frame({ 'Show##xifedit_ts210' }); frame()")
+        drawn = list(lua.globals().drawn.values())
+        self.assertIn("Tried And Tested Knight", drawn)                  # the title shown
+        self.assertIn("1. Take away Job Gesture Paladin", drawn)          # by name, as listed
+        self.assertIn("2. Give Zeruhn Report", drawn)
+        self.assertIn("3. Show the title Dark Sider", drawn)
+        self.assertIn("Earned first.", drawn)
 
     def test_rare_item_is_queued_as_one(self):
         lua = self.window()

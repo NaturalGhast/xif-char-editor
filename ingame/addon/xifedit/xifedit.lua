@@ -11,7 +11,7 @@ hosting co-op, it answers nothing but a refusal.
 ]]
 addon.name    = 'xifedit';
 addon.author  = 'NaturalGhast';
-addon.version = '0.7';
+addon.version = '0.8';
 addon.desc    = 'XI Forever Character Editor in the game: for your own offline world on this PC only.';
 addon.link    = 'https://github.com/NaturalGhast/xif-char-editor';
 
@@ -35,7 +35,13 @@ local S = {
     jobs = {},            -- { WAR = 37, ... }
     rules = nil,          -- { maxLevel, caps = { 50, 55, ... }, gilMax }
     tab = 'jobs',
-    edit = { gil = { 0 }, level = { 1 }, skills = {}, crafts = {} },
+    edit = { gil = { 0 }, level = { 1 }, skills = {}, crafts = {}, fame = {} },
+    nation = nil,         -- { nation, ranks = { [0] = r, r, r }, points, title, fame = { sandoria = { points, level } } }
+    q = {},               -- the long lists, as the server last sent them: ['quests:0'], ['missions:0'], kis, titles
+    qAsk = nil,           -- the list asked for: { key, build }
+    questLog = 0, questFind = { '' }, questShow = 0,
+    missionLog = nil,
+    kiView = 'kis', kiFind = { '' }, kiHeld = { false }, titleFind = { '' }, titleEarned = { false },
     skills = {},          -- { { id, now, cap } } in the server's order
     crafts = {},          -- { [id] = level }; craftRule = { common, points } (levels)
     ws = {},              -- { { name, learned } } of the weapon skills quests teach
@@ -298,6 +304,33 @@ local function onLine(payload)
         for id, level in rest:gmatch('(%d+)=(%d+)') do S.crafts[tonumber(id)] = tonumber(level); end
     elseif kind == 'ws' then
         for name, on in rest:gmatch('([%u_]+)=(%d)') do S.ws[#S.ws + 1] = { name = name, learned = on == '1' }; end
+    elseif kind == 'nation' then
+        local n, ranks, points, title, fame = rest:match('^(%d+)|([%d,]+)|(%d+)|(%d+)|(.*)$');
+        if n then
+            local list = {};
+            for v in ranks:gmatch('%d+') do list[#list + 1] = tonumber(v); end
+            S.nation = { nation = tonumber(n), ranks = { [0] = list[1], [1] = list[2], [2] = list[3] },
+                         points = tonumber(points), title = tonumber(title), fame = {} };
+            for key, pts, level in fame:gmatch('(%a+)=(%d+)/(%d+)') do
+                S.nation.fame[key] = { points = tonumber(pts), level = tonumber(level) };
+            end
+        end
+    elseif (kind == 'qs' or kind == 'ms' or kind == 'kis' or kind == 'ti') and S.qAsk then
+        local b = S.qAsk.build;
+        for part in rest:gmatch('[^,]+') do
+            if kind == 'qs' then
+                local id, st = part:match('^(%d+)=(%d)$');
+                if id then b[tonumber(id)] = tonumber(st); end
+            elseif kind == 'ms' then
+                local i, done, number, name = part:match('^(%d+):(%d):([^:]*):(.*)$');
+                if i then b[tonumber(i)] = { number = number, name = name, done = done == '1' }; end
+            elseif kind == 'kis' then
+                if tonumber(part) then b[tonumber(part)] = true; end
+            else
+                local cur = part:match('^cur=(%d+)$');
+                if cur then b.cur = tonumber(cur); elseif tonumber(part) then b[tonumber(part)] = true; end
+            end
+        end
     elseif kind == 'eras' then
         S.eraTags = {};
         for tag in rest:gmatch('%u+') do S.eraTags[tag] = true; end
@@ -334,8 +367,13 @@ local function onLine(payload)
     elseif kind == 'done' or kind == 'error' or kind == 'need' then
         opAnswered(kind == 'done', rest, kind == 'need');
         S.continues = 'answer';
+    elseif kind == 'end' and rest == 'query' then
+        S.status, S.busy = 'Connected', false;
+        if S.qAsk then S.q[S.qAsk.key] = S.qAsk.build; end
+        S.qAsk = nil;
     elseif kind == 'end' then
         S.status, S.busy = 'Connected', false;
+        S.q = {};                       -- the lists may have changed: the tab on screen asks again
         -- the boxes show what the server has, or the change waiting for it
         if S.char then
             local g, l = queued('gil'), queued('level');
@@ -348,6 +386,10 @@ local function onLine(payload)
             for id, level in pairs(S.crafts) do
                 local q = queued('craft:' .. id);
                 S.edit.crafts[id] = { q and q.value or level };
+            end
+            for key, f in pairs(S.nation and S.nation.fame or {}) do
+                local q = queued('fame:' .. key);
+                S.edit.fame[key] = { q and q.value or f.level };
             end
         end
         opFinished();
@@ -1615,8 +1657,381 @@ local function skillsTab()
     end
 end
 
+-------------------------------------------------------------------------------- the long lists
+-- Quest statuses, mission steps, the key items and titles held: asked for when a tab shows them, and again after a
+-- change. Their names come from the world's own scripts, next to this Ashita.
+local function serverPath(rel)
+    local items = serverItemFile();
+    return items and (items:gsub('sql\\item_basic%.sql$', rel)) or nil;
+end
+
+local function want(key, action)
+    if S.q[key] ~= nil or S.qAsk or S.busy or S.applying then return; end
+    S.qAsk = { key = key, build = {} };
+    ask('query ' .. action);
+end
+
+local enumCache = {};
+-- { list = { { id, name, lower } } by name, byId } from the "NAME = id," lines of a file of the world's scripts
+local function readEnum(rel)
+    if enumCache[rel] ~= nil then return enumCache[rel] or nil; end
+    enumCache[rel] = false;
+    local path = serverPath(rel);
+    local f = path and io.open(path, 'r');
+    if not f then return nil; end
+    local list, byId = {}, {};
+    for row in f:lines() do
+        local name, id = row:match('^%s+([%u%d_]+)%s*=%s*(%d+)');
+        id = tonumber(id);
+        if name and id and id > 0 and byId[id] == nil then
+            local e = { id = id, name = prettyName(name:lower()) };
+            e.lower = e.name:lower();
+            list[#list + 1] = e;
+            byId[id] = e;
+        end
+    end
+    f:close();
+    table.sort(list, function(a, b) return a.name < b.name; end);
+    enumCache[rel] = { list = list, byId = byId };
+    return enumCache[rel];
+end
+
+-- a filtered list, worked out again when its filter or its data changes
+local views = {};
+local function view(key, list, text, pass, version)
+    local v = views[key];
+    local sig = text .. '|' .. tostring(version);
+    if v and v.sig == sig and v.list == list then return v.out; end
+    local out = {};
+    for _, e in ipairs(list) do
+        if (text == '' or e.lower:find(text, 1, true)) and pass(e) then out[#out + 1] = e; end
+    end
+    views[key] = { sig = sig, list = list, out = out };
+    return out;
+end
+
+local function shownCount(n)
+    wrapped(string.format('%s shown%s', comma(math.min(n, SHOW_MOST)), n > SHOW_MOST and
+        string.format(' of %s - narrow it down with the search', comma(n)) or ''), C.muted);
+end
+
+local function searchBox(id, buf)
+    local findW = math.min(320, math.max(180, row.w * 0.45));
+    flow(findW);
+    imgui.PushItemWidth(findW);
+    imgui.InputText(id, buf, 48);
+    imgui.PopItemWidth();
+end
+
+-------------------------------------------------------------------------------- quests
+local QUEST_LOGS = { { 0, "San d'Oria", 'SANDORIA' }, { 1, 'Bastok', 'BASTOK' }, { 2, 'Windurst', 'WINDURST' },
+    { 3, 'Jeuno', 'JEUNO' }, { 4, 'Other Areas', 'OTHER_AREAS' }, { 5, 'Outlands', 'OUTLANDS' },
+    { 6, 'Aht Urhgan', 'AHT_URHGAN', 'TOAU' }, { 7, 'Crystal War', 'CRYSTAL_WAR', 'WOTG' },
+    { 8, 'Abyssea', 'ABYSSEA', 'ABYSSEA' }, { 9, 'Adoulin', 'ADOULIN', 'SOA' }, { 10, 'Coalition', 'COALITION', 'SOA' } };
+local QUEST_STATES = { { 'none', 'Not started', 0 }, { 'active', 'In progress', 1 }, { 'done', 'Complete', 2 } };
+local questCat = nil;
+
+local function readQuests()
+    if questCat ~= nil then return questCat or nil; end
+    questCat = false;
+    local path = serverPath('scripts\\globals\\quests.lua');
+    local f = path and io.open(path, 'r');
+    if not f then return nil; end
+    local byKey, out, log = {}, {}, nil;
+    for _, l in ipairs(QUEST_LOGS) do byKey[l[3]] = l[1]; end
+    for row in f:lines() do
+        local head = row:match('%[xi%.quest%.area%[xi%.questLog%.([%u_]+)%]%]%s*=');
+        if head then
+            log = byKey[head];
+            if log then out[log] = out[log] or {}; end
+        elseif log then
+            local name, id = row:match('^%s*(%u[%u%d_]*)%s*=%s*(%d+)');
+            if name then
+                local e = { id = tonumber(id), name = prettyName(name:lower()) };
+                e.lower = e.name:lower();
+                table.insert(out[log], e);
+            end
+        end
+    end
+    f:close();
+    for _, list in pairs(out) do table.sort(list, function(a, b) return a.id < b.id; end); end
+    questCat = out;
+    return out;
+end
+
+local function logInEra(l)
+    return l[4] == nil or (S.eraTags ~= nil and S.eraTags[l[4]] == true);
+end
+
+local function questsTab()
+    heading('Quests');
+    wrapped("A job's quest unlocks the job, a Limit Break quest moves the level cap and a weapon skill quest teaches " ..
+        'it, as in the desktop app; a quest set back to not started has its progress cleared. Taking back the ' ..
+        'quest that unlocked a job needs the desktop app.', C.muted);
+    local cat = readQuests();
+    if cat == nil then
+        wrapped("The world's quest list (server/scripts/globals/quests.lua, next to this Ashita) can't be read here.", C.bad);
+        return;
+    end
+    flowStart();
+    for _, l in ipairs(QUEST_LOGS) do
+        if logInEra(l) and cat[l[1]] then
+            flow(buttonW(l[2]));
+            if button(l[2] .. '##xifedit_ql' .. l[1], S.questLog == l[1] and 'on' or nil) then S.questLog = l[1]; end
+        end
+    end
+    local log = S.questLog;
+    local key = 'quests:' .. log;
+    want(key, 'quests ' .. log);
+    flowStart();
+    searchBox('##xifedit_questfind', S.questFind);
+    for i, st in ipairs({ { -1, 'Any' }, { 0, 'Not started' }, { 1, 'In progress' }, { 2, 'Complete' } }) do
+        flow(buttonW(st[2]));
+        if button(st[2] .. '##xifedit_qshow' .. i, S.questShow == st[1] + 1 and 'on' or nil) then S.questShow = st[1] + 1; end
+    end
+    local statuses = S.q[key];
+    if statuses == nil then txt('Asking the server...', C.muted); return; end
+    local list = view('quests' .. log, cat[log] or {}, S.questFind[1]:lower(), function(e)
+        return S.questShow == 0 or (statuses[e.id] or 0) == S.questShow - 1;
+    end, tostring(statuses) .. S.questShow);
+    shownCount(#list);
+    imgui.Separator();
+    for i = 1, math.min(#list, SHOW_MOST) do
+        local e = list[i];
+        local now = statuses[e.id] or 0;
+        local qk = 'quest:' .. log .. ':' .. e.id;
+        local op = queued(qk);
+        txt(e.name, now == 2 and C.text or (now == 1 and C.accent or C.muted));
+        if op then same(); tag('pending', 'pend'); end
+        flowStart();
+        for _, st in ipairs(QUEST_STATES) do
+            flow(buttonW(st[2]));
+            local kind = (op and op.value == st[1]) and 'pend' or (now == st[3] and 'on' or 'ghost');
+            if button(st[2] .. '##xifedit_q' .. log .. '_' .. e.id .. st[1], kind) then
+                if (op and op.value == st[1]) or now == st[3] then
+                    unqueue(qk);
+                else
+                    enqueue({ key = qk, value = st[1], action = string.format('quest %d %d %s', log, e.id, st[1]),
+                              title = "Quest '" .. e.name .. "' -> " .. st[2]:lower() });
+                end
+            end
+        end
+        imgui.Separator();
+    end
+end
+
+-------------------------------------------------------------------------------- nation, fame, missions
+local NATION_NAMES = { [0] = "San d'Oria", [1] = 'Bastok', [2] = 'Windurst' };
+local FAME_AREAS = { { 'sandoria', "San d'Oria" }, { 'bastok', 'Bastok' }, { 'windurst', 'Windurst' }, { 'norg', 'Norg' } };
+local MISSION_LOGS = { { 0, "San d'Oria" }, { 1, 'Bastok' }, { 2, 'Windurst' }, { 3, 'Rise of the Zilart', 'ROTZ' },
+    { 4, 'Treasures of Aht Urhgan', 'TOAU' } };
+
+local function missionsTab()
+    local n = S.nation;
+    heading('Nation & missions');
+    if n == nil then
+        wrapped('The server module in your world is older than this add-on: copy the new one, then stop the world ' ..
+            'and PLAY again.', C.bad);
+        return;
+    end
+    local natOp = queued('nation');
+    card('##xifedit_nationcard', 3, function()
+        flowStart();
+        flow(textW('Allegiance'));
+        txt('Allegiance');
+        for i = 0, 2 do
+            local mine = natOp and natOp.value == i;
+            flow(buttonW(NATION_NAMES[i]));
+            if button(NATION_NAMES[i] .. '##xifedit_nat' .. i, mine and 'pend' or (n.nation == i and 'on' or nil)) then
+                if mine or n.nation == i then
+                    unqueue('nation');
+                else
+                    enqueue({ key = 'nation', value = i, action = 'nation ' .. i,
+                              title = 'Allegiance ' .. (NATION_NAMES[n.nation] or '?') .. ' -> ' .. NATION_NAMES[i],
+                              auto = { 'Rank points reset to 0; expeditionary force insignias taken away.' },
+                              note = 'Only between missions, as in the game. The gil the game charges is not charged.' });
+                end
+            end
+        end
+        wrapped(string.format("Ranks: San d'Oria %d, Bastok %d, Windurst %d. Rank points %s.", n.ranks[0] or 1,
+            n.ranks[1] or 1, n.ranks[2] or 1, comma(n.points or 0)), C.muted);
+    end);
+
+    imgui.Spacing();
+    subheading('Fame');
+    local lvlW = textW('9') + 2 * frameH() + 2 * PAD_X + 16;
+    flowStart();
+    for _, a in ipairs(FAME_AREAS) do
+        local f = n.fame[a[1]] or { points = 0, level = 1 };
+        local key = 'fame:' .. a[1];
+        S.edit.fame[a[1]] = S.edit.fame[a[1]] or { f.level };
+        local buf = S.edit.fame[a[1]];
+        flow(textW(a[2]) + GAP + lvlW);
+        txt(a[2], queued(key) and C.pendText or C.text);
+        same();
+        imgui.PushItemWidth(lvlW);
+        if imgui.InputInt('##xifedit_fame' .. a[1], buf, 1, 1) then
+            buf[1] = math.max(1, math.min(9, buf[1]));
+            if buf[1] == f.level then
+                unqueue(key);
+            else
+                enqueue({ key = key, value = buf[1], action = 'fame ' .. a[1] .. ' ' .. buf[1],
+                          title = a[2] .. ' fame level ' .. f.level .. ' -> ' .. buf[1] });
+            end
+        end
+        imgui.PopItemWidth();
+    end
+    wrapped('Levels 1 to 9. Jeuno and Selbina / Rabao follow the three nations.', C.muted);
+
+    imgui.Spacing();
+    subheading('Missions');
+    if S.missionLog == nil then S.missionLog = n.nation; end
+    flowStart();
+    for _, l in ipairs(MISSION_LOGS) do
+        if logInEra(l) then
+            flow(buttonW(l[2]));
+            if button(l[2] .. '##xifedit_ml' .. l[1], S.missionLog == l[1] and 'on' or nil) then S.missionLog = l[1]; end
+        end
+    end
+    local log = S.missionLog;
+    local key = 'missions:' .. log;
+    want(key, 'missions ' .. log);
+    if log <= 2 and log ~= n.nation then
+        wrapped('You serve ' .. (NATION_NAMES[n.nation] or 'no nation') .. ": only its own nation's missions can be " ..
+            'done. Change allegiance above first (it can go in the same Apply).', C.muted);
+    end
+    wrapped('"Done through" flags the missions before it done and the ones after it not done, as in the desktop app; ' ..
+        "a nation's rank and the titles come with them. Mission key items are not given or taken: give the ones you " ..
+        'want in Key items.', C.muted);
+    local steps = S.q[key];
+    if steps == nil then txt('Asking the server...', C.muted); return; end
+    local mk = 'missions:' .. log;
+    local op = queued(mk);
+    local x0, w = cursorX(), avail();
+    txt('None done', C.muted);
+    atRight(x0, w, buttonW('Done through here'));
+    if button('Done through here##xifedit_m' .. log .. '_0', (op and op.value == 0) and 'pend' or 'ghost') then
+        if op and op.value == 0 then unqueue(mk); else
+            enqueue({ key = mk, value = 0, action = 'missions ' .. log .. ' 0', title = 'No ' .. MISSION_LOGS[log + 1][2] .. ' missions done' });
+        end
+    end
+    imgui.Separator();
+    for i = 1, #steps do
+        local st = steps[i];
+        x0, w = cursorX(), avail();
+        txt(st.number .. '  ' .. st.name, st.done and C.text or C.muted);
+        if st.done then same(); tag('done', 'sub'); end
+        if op and op.value == i then same(); tag('pending', 'pend'); end
+        atRight(x0, w, buttonW('Done through here'));
+        if button('Done through here##xifedit_m' .. log .. '_' .. i, (op and op.value == i) and 'pend' or 'ghost') then
+            if op and op.value == i then unqueue(mk); else
+                enqueue({ key = mk, value = i, action = 'missions ' .. log .. ' ' .. i,
+                          title = MISSION_LOGS[log + 1][2] .. ' missions done through ' .. st.number .. ' ' .. st.name });
+            end
+        end
+        imgui.Separator();
+    end
+end
+
+-------------------------------------------------------------------------------- key items and titles
+local function kisTab()
+    heading('Key items & titles');
+    flowStart();
+    for _, v in ipairs({ { 'kis', 'Key items' }, { 'titles', 'Titles' } }) do
+        flow(buttonW(v[2]));
+        if button(v[2] .. '##xifedit_kv' .. v[1], S.kiView == v[1] and 'on' or nil) then S.kiView = v[1]; end
+    end
+    imgui.Spacing();
+    if S.kiView == 'kis' then
+        local cat = readEnum('scripts\\enum\\key_item.codegen.lua');
+        if cat == nil then
+            wrapped("The world's key item list (server/scripts/enum/key_item.codegen.lua) can't be read here.", C.bad);
+            return;
+        end
+        want('kis', 'kis');
+        flowStart();
+        searchBox('##xifedit_kifind', S.kiFind);
+        flow(checkboxW('Held only')); imgui.Checkbox('Held only##xifedit_kih', S.kiHeld);
+        local held = S.q.kis;
+        if held == nil then txt('Asking the server...', C.muted); return; end
+        local list = view('kis', cat.list, S.kiFind[1]:lower(), function(e)
+            return not S.kiHeld[1] or held[e.id] == true;
+        end, tostring(held) .. tostring(S.kiHeld[1]));
+        shownCount(#list);
+        imgui.Separator();
+        for i = 1, math.min(#list, SHOW_MOST) do
+            local e = list[i];
+            local has = held[e.id] == true;
+            local key = 'ki:' .. e.id;
+            local op = queued(key);
+            local label = has and 'Take away' or 'Give';
+            local x0, w = cursorX(), avail();
+            txt(e.name, has and C.text or C.muted);
+            if has then same(); tag('held', 'sub'); end
+            if op then same(); tag('pending', 'pend'); end
+            atRight(x0, w, buttonW(label));
+            if button(label .. '##xifedit_ki' .. e.id, op and 'pend' or (has and 'ghost' or nil)) then
+                if op then unqueue(key); else
+                    enqueue({ key = key, action = 'ki ' .. e.id .. (has and ' off' or ' on'),
+                              title = (has and 'Take away ' or 'Give ') .. e.name });
+                end
+            end
+        end
+        return;
+    end
+
+    local cat = readEnum('scripts\\enum\\title.codegen.lua');
+    if cat == nil then
+        wrapped("The world's title list (server/scripts/enum/title.codegen.lua) can't be read here.", C.bad);
+        return;
+    end
+    want('titles', 'titles');
+    local got = S.q.titles;
+    if got and got.cur and cat.byId[got.cur] then
+        txt('Shown title'); same(); txt(cat.byId[got.cur].name, C.accent);
+    end
+    flowStart();
+    searchBox('##xifedit_titlefind', S.titleFind);
+    flow(checkboxW('Earned only')); imgui.Checkbox('Earned only##xifedit_te', S.titleEarned);
+    if got == nil then txt('Asking the server...', C.muted); return; end
+    local list = view('titles', cat.list, S.titleFind[1]:lower(), function(e)
+        return not S.titleEarned[1] or got[e.id] == true;
+    end, tostring(got) .. tostring(S.titleEarned[1]));
+    shownCount(#list);
+    imgui.Separator();
+    for i = 1, math.min(#list, SHOW_MOST) do
+        local e = list[i];
+        local earned, shown = got[e.id] == true, got.cur == e.id;
+        local key = 'title:' .. e.id;
+        local op = queued(key);
+        local x0, w = cursorX(), avail();
+        txt(e.name, earned and C.text or C.muted);
+        if shown then same(); tag('shown', 'main'); elseif earned then same(); tag('earned', 'sub'); end
+        if op then same(); tag('pending', 'pend'); end
+        local bw = (earned and 0 or (buttonW('Earn') + GAP)) + buttonW('Show');
+        atRight(x0, w, bw);
+        if not earned then
+            if button('Earn##xifedit_te' .. e.id, (op and op.value == 'earn') and 'pend' or 'ghost') then
+                if op then unqueue(key); else
+                    enqueue({ key = key, value = 'earn', action = 'title ' .. e.id .. ' earn', title = 'Earn the title ' .. e.name });
+                end
+            end
+            same();
+        end
+        if shown then
+            disabledButton('Show##xifedit_ts' .. e.id);
+        elseif button('Show##xifedit_ts' .. e.id, (op and op.value == 'show') and 'pend' or 'ghost') then
+            if op and op.value == 'show' then unqueue(key); else
+                enqueue({ key = key, value = 'show', action = 'title ' .. e.id .. ' show', title = 'Show the title ' .. e.name,
+                          auto = (not earned) and { 'Earned first.' } or nil });
+            end
+        end
+    end
+end
+
 local TABS = { { 'jobs', 'Jobs', jobsTab }, { 'items', 'Items & Gil', itemsTab }, { 'bags', 'Bags', bagsTab },
-               { 'spells', 'Spells', spellsTab }, { 'skills', 'Skills', skillsTab } };
+               { 'spells', 'Spells', spellsTab }, { 'skills', 'Skills', skillsTab }, { 'quests', 'Quests', questsTab },
+               { 'missions', 'Nation & missions', missionsTab }, { 'kis', 'Key items & titles', kisTab } };
 
 -------------------------------------------------------------------------------- the window
 local function header()
@@ -1703,7 +2118,8 @@ end
 
 local function body()
     local total, h = avail();
-    local navW = buttonW('Items & Gil') + 24;
+    local navW = 0;
+    for _, t in ipairs(TABS) do navW = math.max(navW, buttonW(t[2]) + 24); end
     region('##xifedit_nav', navW, h, false, nav);
     same();
     local w = avail();
@@ -1813,7 +2229,7 @@ ashita.events.register('d3d_present', 'xifedit_present', function ()
     end
     -- a question that never got an answer frees the window after a while
     if S.busy and S.sentAt and os.clock() - S.sentAt > 12 then
-        S.busy, S.applying, S.status = false, false, 'No answer';
+        S.busy, S.applying, S.status, S.qAsk = false, false, 'No answer', nil;
         if S.current then S.current.ok, S.current.answer = false, 'The server did not answer.'; opFinished(); end
     end
     draw();

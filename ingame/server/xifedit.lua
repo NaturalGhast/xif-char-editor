@@ -20,7 +20,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '0.7'
+local VERSION = '0.8'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
@@ -1349,6 +1349,605 @@ function edits.ws(player, word, onoff)
     return 'Weapon skill ' .. name .. ' forgotten. The quest that teaches it flagged not started.'
 end
 
+-- ---------------------------------------------------------------------------------------------- quests
+-- A quest set not started, in progress or complete, as the desktop editor sets it: the quests that carry a game state
+-- of their own keep it in step (a job's quest unlocks the job, a Limit Break quest moves the cap, a weapon skill
+-- quest teaches it). Locking a job again can't be done live, so taking such a quest back is refused.
+local LOG_KEY = {}
+for key, id in pairs(LOG_ID) do
+    LOG_KEY[id] = key
+end
+
+local QUEST_LOG_ERA = { [6] = 'TOAU', [7] = 'WOTG', [8] = 'ABYSSEA', [9] = 'SOA', [10] = 'SOA' }
+local QUEST_STATUS = { none = 0, active = 1, done = 2 }
+local QUEST_WORD = { [0] = 'not started', [1] = 'in progress', [2] = 'complete' }
+
+local function questLogInEra(log)
+    local era = QUEST_LOG_ERA[log]
+    return LOG_KEY[log] ~= nil and (era == nil or tagInEra(era))
+end
+
+local function questName(log, id)
+    local ids = xi.quest and xi.quest.id and xi.quest.id[LOG_KEY[log]]
+    for name, qid in pairs(ids or {}) do
+        if qid == id then
+            return name
+        end
+    end
+
+    return nil
+end
+
+local function clearVars(player, prefix)
+    pcall(function() player:clearVarsWithPrefix(prefix) end)
+end
+
+-- the step of the cap a Limit Break quest is for, or nil
+local function limitBreakStep(log, name)
+    for step, e in pairs(LIMIT_BREAK) do
+        if e[1] == log and e[2] == name then
+            return step
+        end
+    end
+
+    for _, e in pairs(LIMIT_BREAK_75_JOB) do
+        if e[1] == log and e[2] == name then
+            return 75
+        end
+    end
+
+    return nil
+end
+
+function edits.quest(player, logWord, idWord, status)
+    local log, id = tonumber(logWord), tonumber(idWord)
+    local want = QUEST_STATUS[tostring(status)]
+    if want == nil then
+        return nil, 'A quest is not started, in progress or complete.'
+    end
+
+    if log == nil or not questLogInEra(log) then
+        return nil, "That quest log is not in this world's era."
+    end
+
+    local name = id and questName(log, id)
+    if not name then
+        return nil, 'This world has no quest ' .. tostring(idWord) .. ' in that log.'
+    end
+
+    local label = "'" .. pretty(name:lower()) .. "'"
+    local now = player:getQuestStatus(log, id)
+    if now == want then
+        return 'Quest ' .. label .. ' is already ' .. QUEST_WORD[want] .. '.'
+    end
+
+    local key, did = LOG_KEY[log], {}
+    local function add(list)
+        for _, d in ipairs(list) do
+            did[#did + 1] = d
+        end
+    end
+
+    for job, u in pairs(JOB_UNLOCK) do
+        if u[1] == key and u[2] == name and jobInEra(job) then
+            if want == 2 then
+                local more, why, mark = unlockJob(player, job, ' (its quest was flagged complete)')
+                if not more then
+                    return nil, why .. (mark and ' Bypass the requirement to do it anyway.' or ''), mark
+                end
+
+                add(more)
+            elseif hasJob(player, job) then
+                return nil, JOBS[job] .. " is unlocked, and this quest is what unlocks it: locking a job again can't " ..
+                    'be done while you are logged in. Use the desktop app with the world stopped.'
+            end
+        end
+    end
+
+    for i, sq in ipairs(SUBJOB_QUESTS) do
+        if sq[1] == key and sq[2] == name then
+            if want == 2 then
+                local more, why, mark = unlockSubjob(player)
+                if not more then
+                    return nil, why .. ' Bypass the requirement to do it anyway.', mark
+                end
+
+                add(more)
+            else
+                local other = SUBJOB_QUESTS[3 - i]
+                local otherId = xi.quest.id[other[1]] and xi.quest.id[other[1]][other[2]]
+                local otherDone = otherId and player:hasCompletedQuest(LOG_ID[other[1]], otherId)
+                if subjobUnlocked(player) and not otherDone then
+                    return nil, "Support jobs are unlocked, and this quest is what unlocks them: locking them again " ..
+                        "can't be done while you are logged in. Use the desktop app with the world stopped."
+                end
+            end
+        end
+    end
+
+    local step = limitBreakStep(log, name)
+    if step and step <= maxLevel() then
+        local cap = player:getLevelCap()
+        local target = nil
+        if want == 2 and cap < step then
+            target = step
+        elseif want ~= 2 and cap >= step then
+            target = setting('INITIAL_LEVEL_CAP', 50)
+            for _, st in ipairs(capSteps()) do
+                if st < step then
+                    target = st
+                end
+            end
+        end
+
+        if target then
+            local text, why, mark = edits.cap(player, target)
+            if not text then
+                return nil, why, mark
+            end
+
+            did[#did + 1] = text
+        end
+    end
+
+    for _, r in ipairs(wsRows()) do
+        if r.log == log and r.quest == id and player:hasLearnedWeaponskill(r.ws) ~= (want == 2) then
+            local wsName = pretty(r.name:lower())
+            if want == 2 then
+                player:addLearnedWeaponskill(r.ws)
+                did[#did + 1] = 'Weapon skill ' .. wsName .. ' learned (its quest teaches it).'
+            else
+                player:delLearnedWeaponskill(r.ws)
+                did[#did + 1] = 'Weapon skill ' .. wsName .. ' forgotten (its quest teaches it).'
+            end
+        end
+    end
+
+    local st = player:getQuestStatus(log, id)
+    if want == 0 then
+        if st ~= 0 then
+            player:delQuest(log, id)
+        end
+    elseif want == 1 then
+        if st == 2 then
+            player:delQuest(log, id)
+        end
+
+        player:addQuest(log, id)
+    elseif st ~= 2 then
+        player:completeQuest(log, id)
+    end
+
+    if want ~= 1 then
+        clearVars(player, string.format('Quest[%d][%d]', log, id))
+    end
+
+    table.insert(did, 1, 'Quest ' .. label .. ' flagged ' .. QUEST_WORD[want] ..
+        (want ~= 1 and ' (its progress variables are cleared).' or '.'))
+    return table.concat(did, ' ')
+end
+
+-- ---------------------------------------------------------------------------------------------- missions
+-- "Done through" a mission of a log, as the desktop editor sets it: the missions before it are flagged done in the
+-- order they are played, the ones after it not done; a nation's rank and the titles come with them. The steps, their
+-- numbers, ranks and titles are the desktop editor's reading of the world's mission scripts (they don't change).
+local MISSION_NONE = 65535
+local NATIONS = { [0] = "San d'Oria", [1] = 'Bastok', [2] = 'Windurst' }
+local MISSIONS = {
+    [0] = { area = 'sandoria', name = "San d'Oria", era = nil,
+        steps = {
+            { "1-1", "SMASH_THE_ORCISH_SCOUTS", "Smash the Orcish Scouts" },
+            { "1-2", "BAT_HUNT", "Bat Hunt" },
+            { "1-3", "SAVE_THE_CHILDREN", "Save the Children", 2 },
+            { "2-1", "THE_RESCUE_DRILL", "The Rescue Drill" },
+            { "2-2", "THE_DAVOI_REPORT", "The Davoi Report" },
+            { "2-3-0", "JOURNEY_ABROAD", "Journey Abroad", 3, "CERTIFIED_ADVENTURER" },
+            { "3-1", "INFILTRATE_DAVOI", "Infiltrate Davoi" },
+            { "3-2", "THE_CRYSTAL_SPRING", "The Crystal Spring" },
+            { "3-3", "APPOINTMENT_TO_JEUNO", "Appointment to Jeuno", 4 },
+            { "4-1", "MAGICITE", "Magicite", 5 },
+            { "5-1", "THE_RUINS_OF_FEI_YIN", "The Ruins of FeiYin" },
+            { "5-2", "THE_SHADOW_LORD", "The Shadow Lord", 6 },
+            { "6-1", "LEAUTES_LAST_WISHES", "Leautes Last Wishes" },
+            { "6-2", "RANPERRES_FINAL_REST", "Ranperres Final Rest", 7 },
+            { "7-1", "PRESTIGE_OF_THE_PAPSQUE", "Prestige of the Papsque" },
+            { "7-2", "THE_SECRET_WEAPON", "The Secret Weapon", 8 },
+            { "8-1", "COMING_OF_AGE", "Coming of Age" },
+            { "8-2", "LIGHTBRINGER", "Lightbringer", 9 },
+            { "9-1", "BREAKING_BARRIERS", "Breaking Barriers" },
+            { "9-2", "THE_HEIR_TO_THE_LIGHT", "The Heir to the Light", 10, "SAN_DORIAN_ROYAL_HEIR" },
+        },
+        extra = { "JOURNEY_TO_BASTOK", "JOURNEY_TO_WINDURST", "JOURNEY_TO_BASTOK2", "JOURNEY_TO_WINDURST2" },
+    },
+    [1] = { area = 'bastok', name = "Bastok", era = nil,
+        steps = {
+            { "1-1", "THE_ZERUHN_REPORT", "The Zeruhn Report" },
+            { "1-2", "GEOLOGICAL_SURVEY", "A Geological Survey" },
+            { "1-3", "FETICHISM", "Fetichism", 2 },
+            { "2-1", "THE_CRYSTAL_LINE", "The Crystal Line" },
+            { "2-2", "WADING_BEASTS", "Wading Beasts" },
+            { "2-3-0", "THE_EMISSARY", "The Emissary", 3, "CERTIFIED_ADVENTURER" },
+            { "3-1", "THE_FOUR_MUSKETEERS", "The Four Musketeers" },
+            { "3-2", "TO_THE_FORSAKEN_MINES", "To the Forsaken Mines" },
+            { "3-3", "JEUNO", "Jeuno", 4 },
+            { "4-1", "MAGICITE", "Magicite", 5 },
+            { "5-1", "DARKNESS_RISING", "Darkness Rising" },
+            { "5-2", "XARCABARD_LAND_OF_TRUTHS", "Xarcabard Land of Truths", 6 },
+            { "6-1", "RETURN_OF_THE_TALEKEEPER", "Return of the Talekeeper" },
+            { "6-2", "THE_PIRATES_COVE", "The Pirates Cove", 7 },
+            { "7-1", "THE_FINAL_IMAGE", "The Final Image" },
+            { "7-2", "ON_MY_WAY", "On My Way", 8 },
+            { "8-1", "THE_CHAINS_THAT_BIND_US", "The Chains That Bind Us" },
+            { "8-2", "ENTER_THE_TALEKEEPER", "Enter the Talekeeper", 9 },
+            { "9-1", "THE_SALT_OF_THE_EARTH", "The Salt of the Earth" },
+            { "9-2", "WHERE_TWO_PATHS_CONVERGE", "Where Two Paths Converge", 10, "HERO_AMONG_HEROES" },
+        },
+        extra = { "THE_EMISSARY_SANDORIA", "THE_EMISSARY_WINDURST", "THE_EMISSARY_SANDORIA2", "THE_EMISSARY_WINDURST2" },
+    },
+    [2] = { area = 'windurst', name = "Windurst", era = nil,
+        steps = {
+            { "1-1", "THE_HORUTOTO_RUINS_EXPERIMENT", "The Horutoto Ruins Experiment" },
+            { "1-2", "THE_HEART_OF_THE_MATTER", "The Heart of the Matter" },
+            { "1-3", "THE_PRICE_OF_PEACE", "The Price of Peace", 2 },
+            { "2-1", "LOST_FOR_WORDS", "Lost for Words" },
+            { "2-2", "A_TESTING_TIME", "A Testing Time" },
+            { "2-3-0", "THE_THREE_KINGDOMS", "The Three Kingdoms", 3, "CERTIFIED_ADVENTURER" },
+            { "3-1", "TO_EACH_HIS_OWN_RIGHT", "To Each His Own Right" },
+            { "3-2", "WRITTEN_IN_THE_STARS", "Written in the Stars" },
+            { "3-3", "A_NEW_JOURNEY", "A New Journey", 4 },
+            { "4-1", "MAGICITE", "Magicite", 5 },
+            { "5-1", "THE_FINAL_SEAL", "The Final Seal" },
+            { "5-2", "THE_SHADOW_AWAITS", "The Shadow Awaits", 6 },
+            { "6-1", "FULL_MOON_FOUNTAIN", "Full Moon Fountain" },
+            { "6-2", "SAINTLY_INVITATION", "Saintly Invitation", 7 },
+            { "7-1", "THE_SIXTH_MINISTRY", "The Sixth Ministry" },
+            { "7-2", "AWAKENING_OF_THE_GODS", "Awakening of the Gods", 8 },
+            { "8-1", "VAIN", "Vain" },
+            { "8-2", "THE_JESTER_WHOD_BE_KING", "The Jester Whod be King", 9 },
+            { "9-1", "DOLL_OF_THE_DEAD", "Doll of the Dead", nil, "GUIDING_STAR" },
+            { "9-2", "MOON_READING", "Moon Reading", 10, "VESTAL_CHAMBERLAIN" },
+        },
+        extra = { "THE_THREE_KINGDOMS_SANDORIA", "THE_THREE_KINGDOMS_BASTOK", "THE_THREE_KINGDOMS_SANDORIA2", "THE_THREE_KINGDOMS_BASTOK2" },
+    },
+    [3] = { area = 'zilart', name = "Rise of the Zilart", era = "ROTZ",
+        steps = {
+            { "1", "THE_NEW_FRONTIER", "The New Frontier" },
+            { "2", "WELCOME_TNORG", "Welcome to Norg" },
+            { "3", "KAZHAMS_CHIEFTAINESS", "Kazhams Chieftainess" },
+            { "4", "THE_TEMPLE_OF_UGGALEPIH", "The Temple of Uggalepih", nil, "BEARER_OF_THE_WISEWOMANS_HOPE" },
+            { "5", "HEADSTONE_PILGRIMAGE", "Headstone Pilgrimage", nil, "BEARER_OF_THE_EIGHT_PRAYERS" },
+            { "6", "THROUGH_THE_QUICKSAND_CAVES", "Through the Quicksand Caves" },
+            { "7", "THE_CHAMBER_OF_ORACLES", "The Chamber of Oracles", nil, "LIGHTWEAVER" },
+            { "8", "RETURN_TO_DELKFUTTS_TOWER", "Return to Delkfutts Tower" },
+            { "9", "ROMAEVE", "RoMaeve" },
+            { "10", "THE_TEMPLE_OF_DESOLATION", "The Temple of Desolation", nil, "SEALER_OF_THE_PORTAL_OF_THE_GODS" },
+            { "11", "THE_HALL_OF_THE_GODS", "The Hall of the Gods" },
+            { "12", "THE_MITHRA_AND_THE_CRYSTAL", "The Mithra and the Crystal" },
+            { "13", "THE_GATE_OF_THE_GODS", "The Gate of the Gods" },
+            { "14", "ARK_ANGELS", "Ark Angels" },
+            { "15", "THE_SEALED_SHRINE", "The Sealed Shrine" },
+            { "16", "THE_CELESTIAL_NEXUS", "The Celestial Nexus", nil, "BURIER_OF_THE_ILLUSION" },
+            { "17", "AWAKENING", "Awakening" },
+        },
+    },
+    [4] = { area = 'toau', name = "Treasures of Aht Urhgan", era = "TOAU",
+        steps = {
+            { "1", "LAND_OF_SACRED_SERPENTS", "Land of Sacred Serpents" },
+            { "2", "IMMORTAL_SENTRIES", "Immortal Sentries", nil, "PRIVATE_SECOND_CLASS" },
+            { "3", "PRESIDENT_SALAHEEM", "President Salaheem" },
+            { "4", "KNIGHT_OF_GOLD", "Knight of Gold" },
+            { "5", "CONFESSIONS_OF_ROYALTY", "Confessions of Royalty" },
+            { "6", "EASTERLY_WINDS", "Easterly Winds" },
+            { "7", "WESTERLY_WINDS", "Westerly Winds" },
+            { "8", "A_MERCENARY_LIFE", "A Mercenary Life" },
+            { "9", "UNDERSEA_SCOUTING", "Undersea Scouting" },
+            { "10", "ASTRAL_WAVES", "Astral Waves" },
+            { "11", "IMPERIAL_SCHEMES", "Imperial Schemes" },
+            { "12", "ROYAL_PUPPETEER", "Royal Puppeteer" },
+            { "13", "LOST_KINGDOM", "Lost Kingdom" },
+            { "14", "THE_DOLPHIN_CREST", "The Dolphin Crest" },
+            { "15", "THE_BLACK_COFFIN", "The Black Coffin" },
+            { "16", "GHOSTS_OF_THE_PAST", "Ghosts of the Past" },
+            { "17", "GUESTS_OF_THE_EMPIRE", "Guests of the Empire", nil, "OVJANGS_ERRAND_RUNNER" },
+            { "18", "PASSING_GLORY", "Passing Glory" },
+            { "19", "SWEETS_FOR_THE_SOUL", "Sweets for the Soul", nil, "KARABABAS_TOUR_GUIDE" },
+            { "20", "TEAHOUSE_TUMULT", "Teahouse Tumult" },
+            { "21", "FINDERS_KEEPERS", "Finders Keepers" },
+            { "22", "SHIELD_OF_DIPLOMACY", "Shield of Diplomacy", nil, "KARABABAS_BODYGUARD" },
+            { "23", "SOCIAL_GRACES", "Social Graces" },
+            { "24", "FOILED_AMBITION", "Foiled Ambition", nil, "KARABABAS_SECRET_AGENT" },
+            { "25", "PLAYING_THE_PART", "Playing the Part" },
+            { "26", "SEAL_OF_THE_SERPENT", "Seal of the Serpent" },
+            { "27", "MISPLACED_NOBILITY", "Misplaced Nobility" },
+            { "28", "BASTION_OF_KNOWLEDGE", "Bastion of Knowledge", nil, "APHMAUS_MERCENARY" },
+            { "29", "PUPPET_IN_PERIL", "Puppet in Peril" },
+            { "30", "PREVALENCE_OF_PIRATES", "Prevalence of Pirates" },
+            { "31", "SHADES_OF_VENGEANCE", "Shades of Vengeance", nil, "NASHMEIRAS_MERCENARY" },
+            { "32", "IN_THE_BLOOD", "In the Blood" },
+            { "33", "SENTINELS_HONOR", "Sentinels Honor" },
+            { "34", "TESTING_THE_WATERS", "Testing the Waters", nil, "TREASURE_TROVE_TENDER" },
+            { "35", "LEGACY_OF_THE_LOST", "Legacy of the Lost", nil, "GESSHOS_MERCY" },
+            { "36", "GAZE_OF_THE_SABOTEUR", "Gaze of the Saboteur", nil, "EMISSARY_OF_THE_EMPRESS" },
+            { "37", "PATH_OF_BLOOD", "Path of Blood" },
+            { "38", "STIRRINGS_OF_WAR", "Stirrings of War" },
+            { "39", "ALLIED_RUMBLINGS", "Allied Rumblings" },
+            { "40", "UNRAVELING_REASON", "Unraveling Reason", nil, "ENDYMION_PARATROOPER" },
+            { "41", "LIGHT_OF_JUDGMENT", "Light of Judgement" },
+            { "42", "PATH_OF_DARKNESS", "Path of Darkness", nil, "NAJAS_COMRADE_IN_ARMS" },
+            { "43", "FANGS_OF_THE_LION", "Fangs of the Lion", nil, "NASHMEIRAS_LOYALIST" },
+            { "44", "NASHMEIRAS_PLEA", "Nashmeiras Plea", nil, "PREVENTER_OF_RAGNAROK" },
+            { "45", "RAGNAROK", "Ragnarok" },
+            { "46", "IMPERIAL_CORONATION", "Imperial Coronation" },
+            { "47", "THE_EMPRESS_CROWNED", "The Empress Crowned", nil, "ETERNAL_MERCENARY" },
+            { "48", "ETERNAL_MERCENARY", "Eternal Mercenary" },
+        },
+    },
+}
+
+local function missionLog(logWord)
+    local log = tonumber(logWord)
+    local m = log and MISSIONS[log]
+    if not m or (m.era and not tagInEra(m.era)) then
+        return nil, "That mission log is not in this world's era."
+    end
+
+    local ids = xi.mission and xi.mission.id and xi.mission.id[m.area]
+    if not ids then
+        return nil, 'This world has no ' .. m.name .. ' missions.'
+    end
+
+    local steps = {}
+    for _, st in ipairs(m.steps) do
+        if ids[st[2]] then
+            steps[#steps + 1] = { number = st[1], id = ids[st[2]], name = st[3], rank = st[4], title = st[5] }
+        end
+    end
+
+    return log, m, steps, ids
+end
+
+function edits.missions(player, logWord, doneWord)
+    local log, m, steps, ids = missionLog(logWord)
+    if not log then
+        return nil, m
+    end
+
+    if log <= 2 and log ~= player:getNation() then
+        return nil, 'You serve ' .. (NATIONS[player:getNation()] or 'no nation') .. ": only its own nation's " ..
+            'missions can be done. Change allegiance first.'
+    end
+
+    local done = tonumber(doneWord)
+    if done == nil or done < 0 or done > #steps or done ~= math.floor(done) then
+        return nil, 'That log has ' .. #steps .. ' missions.'
+    end
+
+    local changed, auto = 0, {}
+    for i = #steps, done + 1, -1 do
+        if player:hasCompletedMission(log, steps[i].id) then
+            player:delMission(log, steps[i].id)
+            clearVars(player, string.format('Mission[%d][%d]', log, steps[i].id))
+            changed = changed + 1
+        end
+    end
+
+    if log <= 2 then                -- the nation's 2-3 journey steps follow their main mission
+        for _, e in ipairs(m.extra or {}) do
+            if ids[e] and player:hasCompletedMission(log, ids[e]) then
+                player:delMission(log, ids[e])
+            end
+        end
+    end
+
+    for i = 1, done do
+        local st = steps[i]
+        if not player:hasCompletedMission(log, st.id) then
+            player:addMission(log, st.id)       -- the game completes only the current mission
+            player:completeMission(log, st.id)
+            clearVars(player, string.format('Mission[%d][%d]', log, st.id))
+            changed = changed + 1
+        end
+    end
+
+    local cur = player:getCurrentMission(log)
+    if log <= 2 then
+        if cur ~= MISSION_NONE and not player:hasCompletedMission(log, cur) then
+            player:delMission(log, cur)
+            auto[#auto + 1] = 'No nation mission under way: take the next one from a gate guard.'
+        end
+    elseif done < #steps and cur ~= steps[done + 1].id then
+        player:addMission(log, steps[done + 1].id)
+        auto[#auto + 1] = 'Current mission: ' .. steps[done + 1].number .. ' ' .. steps[done + 1].name .. '.'
+    end
+
+    pcall(function() player:setMissionStatus(log, 0) end)
+    for i = 1, done do
+        local t = steps[i].title and xi.title and xi.title[steps[i].title]
+        if t and not player:hasTitle(t) then
+            player:addTitle(t)
+            auto[#auto + 1] = "Title '" .. pretty(steps[i].title:lower()) .. "' earned."
+        end
+    end
+
+    if log <= 2 then
+        local rank = 1
+        for i = 1, done do
+            rank = math.max(rank, steps[i].rank or 1)
+        end
+
+        local old = player:getRank(log)
+        if old ~= rank then
+            player:setRank(rank)
+            player:setRankPoints(0)
+            auto[#auto + 1] = NATIONS[log] .. ' rank ' .. old .. ' -> ' .. rank .. ' (it comes with those missions; rank ' ..
+                'points reset to 0).'
+        end
+    end
+
+    if changed == 0 and #auto == 0 then
+        return m.name .. ' missions are already done through ' ..
+            (done > 0 and (steps[done].number .. ' ' .. steps[done].name) or 'none') .. '.'
+    end
+
+    local last = done > 0 and (steps[done].number .. ' ' .. steps[done].name) or 'none'
+    table.insert(auto, 1, m.name .. ' missions: done through ' .. last .. ' (' .. done .. ' of ' .. #steps .. ').')
+    return table.concat(auto, ' ')
+end
+
+-- ---------------------------------------------------------------------------------------------- nation and fame
+function edits.nation(player, word)
+    local n = tonumber(word)
+    if n == nil or NATIONS[n] == nil then
+        return nil, "A nation is San d'Oria (0), Bastok (1) or Windurst (2)."
+    end
+
+    local old = player:getNation()
+    if n == old then
+        return 'You already serve ' .. NATIONS[n] .. '.'
+    end
+
+    if NATIONS[old] and not bypassing then
+        local status = 0
+        pcall(function() status = player:getMissionStatus(old) or 0 end)
+        if player:getCurrentMission(old) ~= MISSION_NONE or status ~= 0 then
+            return need('You have a ' .. NATIONS[old] .. ' mission under way: the game changes allegiance only ' ..
+                'between missions. Finish or reset it in Missions first.')
+        end
+    end
+
+    player:setNation(n)
+    local cost = ({ [1] = 40000, [2] = 12000, [3] = 4000 })[player:getRank(n)]
+    local did = { 'Allegiance ' .. (NATIONS[old] or '?') .. ' -> ' .. NATIONS[n] ..
+        (cost and (' (the game charges ' .. comma(cost) .. ' gil at that rank; not charged here).') or '.') }
+    if (player:getRankPoints() or 0) > 0 then
+        player:setRankPoints(0)
+        did[#did + 1] = 'Rank points reset to 0, as a change of allegiance does.'
+    end
+
+    local taken = 0
+    for name, ki in pairs(xi.keyItem or {}) do
+        if type(name) == 'string' and name:match('_EF_INSIGNIA$') and player:hasKeyItem(ki) then
+            player:delKeyItem(ki)
+            taken = taken + 1
+        end
+    end
+
+    if taken > 0 then
+        did[#did + 1] = taken .. ' expeditionary force insignia' .. (taken > 1 and 's' or '') ..
+            ' taken away (they end with the allegiance).'
+    end
+
+    return table.concat(did, ' ')
+end
+
+-- Jeuno and Selbina / Rabao follow the three nations, so the four below are the ones set
+local FAME_AREAS = { { 'sandoria', "San d'Oria", 0 }, { 'bastok', 'Bastok', 1 }, { 'windurst', 'Windurst', 2 },
+                     { 'norg', 'Norg', 5 } }
+local FAME_POINTS = { 0, 50, 125, 225, 325, 425, 488, 550, 613 }
+
+local function famePoints()
+    local t = xi.data and xi.data.fame and xi.data.fame.rankPoints
+    return (type(t) == 'table' and #t >= 9) and t or FAME_POINTS
+end
+
+local function fameLevel(points)
+    local level = 1
+    for i, threshold in ipairs(famePoints()) do
+        if points >= threshold then
+            level = i
+        end
+    end
+
+    return level
+end
+
+function edits.fame(player, word, levelWord)
+    local area = nil
+    for _, a in ipairs(FAME_AREAS) do
+        if a[1] == string.lower(tostring(word)) then
+            area = a
+        end
+    end
+
+    if not area then
+        return nil, "Fame can be set for San d'Oria, Bastok, Windurst and Norg (Jeuno and Selbina / Rabao follow " ..
+            'from the three nations).'
+    end
+
+    local level = tonumber(levelWord)
+    if level == nil or level < 1 or level > 9 or level ~= math.floor(level) then
+        return nil, 'Fame levels go from 1 to 9.'
+    end
+
+    local old = player:getFame(area[3]) or 0
+    if fameLevel(old) == level then
+        return area[2] .. ' fame is already level ' .. level .. '.'
+    end
+
+    local points = famePoints()[level]
+    player:setFame(area[3], points)
+    return area[2] .. ' fame ' .. old .. ' -> ' .. points .. ' points (level ' .. level .. ').'
+end
+
+-- ---------------------------------------------------------------------------------------------- key items, titles
+local function enumName(tbl, id)
+    for name, v in pairs(tbl or {}) do
+        if v == id then
+            return name
+        end
+    end
+
+    return nil
+end
+
+function edits.ki(player, idWord, onoff)
+    local id = tonumber(idWord)
+    local name = id and enumName(xi.keyItem, id)
+    if not name then
+        return nil, 'Unknown key item ' .. tostring(idWord) .. '.'
+    end
+
+    local on = onoff ~= 'off'
+    local label = "'" .. pretty(name:lower()) .. "'"
+    if player:hasKeyItem(id) == on then
+        return 'Key item ' .. label .. (on and ' is already held.' or ' is not held.')
+    end
+
+    if on then
+        player:addKeyItem(id)
+    else
+        player:delKeyItem(id)
+    end
+
+    return 'Key item ' .. label .. (on and ' given.' or ' taken away.')
+end
+
+function edits.title(player, idWord, what)
+    local id = tonumber(idWord)
+    local name = id and enumName(xi.title, id)
+    if not name or id == 0 then
+        return nil, 'Unknown title ' .. tostring(idWord) .. '.'
+    end
+
+    local label = "'" .. pretty(name:lower()) .. "'"
+    local did = {}
+    if not player:hasTitle(id) then
+        player:addTitle(id)
+        did[#did + 1] = 'Title ' .. label .. ' earned.'
+    end
+
+    if what == 'show' and player:getTitle() ~= id then
+        player:setTitle(id)
+        did[#did + 1] = 'Shown title set to ' .. label .. '.'
+    end
+
+    if #did == 0 then
+        return 'Title ' .. label .. (what == 'show' and ' is already shown.' or ' is already earned.')
+    end
+
+    return table.concat(did, ' ')
+end
+
 -- a list sent as lines of one kind, each short enough for the chat (the add-on joins them)
 local function listLines(player, kind, parts)
     local cur = {}
@@ -1427,6 +2026,14 @@ local function sendState(player)
         end
 
         line(player, 'eras|' .. table.concat(eras, ','))
+        local fame = {}
+        for _, a in ipairs(FAME_AREAS) do
+            local pts = player:getFame(a[3]) or 0
+            fame[#fame + 1] = a[1] .. '=' .. pts .. '/' .. fameLevel(pts)
+        end
+
+        line(player, string.format('nation|%d|%d,%d,%d|%d|%d|%s', player:getNation(), player:getRank(0), player:getRank(1),
+            player:getRank(2), player:getRankPoints() or 0, player:getTitle() or 0, table.concat(fame, ',')))
     end)
     if not ok then
         print('[xifedit] state: ' .. tostring(err))
@@ -1434,6 +2041,76 @@ local function sendState(player)
 
     line(player, 'rules|' .. maxLevel() .. '|' .. table.concat(capSteps(), ',') .. '|' .. GIL_MAX)
     line(player, 'end|state')
+end
+
+-- ---------------------------------------------------------------------------------------------- the long lists
+-- Asked for when the window shows them, not with every state: "query <what> [log]", then "end|query".
+local queries = {}
+
+function queries.quests(player, logWord)
+    local log = tonumber(logWord)
+    if log == nil or not questLogInEra(log) then
+        return
+    end
+
+    local ids = {}
+    for _, id in pairs(xi.quest.id[LOG_KEY[log]] or {}) do
+        ids[#ids + 1] = id
+    end
+
+    table.sort(ids)
+    local parts = { 'log=' .. log }
+    for _, id in ipairs(ids) do
+        local st = player:getQuestStatus(log, id)
+        if st and st > 0 then
+            parts[#parts + 1] = id .. '=' .. st
+        end
+    end
+
+    listLines(player, 'qs', parts)
+end
+
+function queries.missions(player, logWord)
+    local log, _, steps = missionLog(logWord)
+    if not log then
+        return
+    end
+
+    local parts = { 'log=' .. log }
+    for i, st in ipairs(steps) do
+        parts[#parts + 1] = i .. ':' .. (player:hasCompletedMission(log, st.id) and 1 or 0) .. ':' .. st.number .. ':' .. st.name
+    end
+
+    listLines(player, 'ms', parts)
+end
+
+function queries.kis(player)
+    local parts = {}
+    for _, id in pairs(xi.keyItem or {}) do
+        if type(id) == 'number' and player:hasKeyItem(id) then
+            parts[#parts + 1] = tostring(id)
+        end
+    end
+
+    table.sort(parts, function(a, b) return tonumber(a) < tonumber(b) end)
+    listLines(player, 'kis', parts)
+end
+
+function queries.titles(player)
+    local ids = {}
+    for _, id in pairs(xi.title or {}) do
+        if type(id) == 'number' and id > 0 and player:hasTitle(id) then
+            ids[#ids + 1] = id
+        end
+    end
+
+    table.sort(ids)
+    local parts = { 'cur=' .. (player:getTitle() or 0) }
+    for _, id in ipairs(ids) do
+        parts[#parts + 1] = tostring(id)
+    end
+
+    listLines(player, 'ti', parts)
 end
 
 local command = {}
@@ -1458,6 +2135,16 @@ command.onTrigger = function(player, ...)
         line(player, 'hello|' .. VERSION .. '|private')
     elseif action == 'state' then
         sendState(player)
+    elseif action == 'query' then
+        local ask = queries[string.lower(words[2] or '')]
+        if ask then
+            local ok, err = pcall(ask, player, words[3])
+            if not ok then
+                print('[xifedit] query: ' .. tostring(err))
+            end
+        end
+
+        line(player, 'end|query')
     elseif edits[action] then
         bypassing = words[#words] == 'force'
         if bypassing then
