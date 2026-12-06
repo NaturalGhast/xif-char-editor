@@ -23,7 +23,7 @@ class EditorError(Exception):
 def load_config(kit):
     path = os.path.join(kit, "config.json")
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8-sig") as handle:      # as the launcher reads it (a BOM is fine)
             cfg = json.load(handle)
     except (OSError, ValueError) as e:
         raise EditorError(f"Could not read {path}: {e}")
