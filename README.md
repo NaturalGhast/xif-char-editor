@@ -12,6 +12,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.1:** the in-game editor no longer refuses a world whose co-op was never switched on ("works only in an XI: Forever Offline world"). Update the app, press **Update to v2.0.1** on its In-game add-on tab, then restart the world.
+
 **New in 2.0.0**
 - **The in-game editor, 2.0.0:** the editor's tabs in an Ashita window, for your own world on this PC. The app's new **In-game add-on** tab installs it, updates it and takes it out again.
 - **An item browser** on the Items & Points tab: the auction house's categories, filters for job, level, Rare, Ex and what can be given, and sorting by name or level.
