@@ -326,7 +326,7 @@ async function loadStatus() {
   pills.push(st.map_running ? `<span class="pill bad">World running — edits blocked (STOP it in the launcher)</span>` : `<span class="pill ok">World stopped — safe to edit</span>`);
   pills.push(`<span class="pill">Era: ${esc(st.era.join(", "))} · cap ${st.max_level}</span>`);
   $("#status").innerHTML = pills.join("");
-  const sb = $("#startDb"); if (sb) sb.onclick = async () => { sb.disabled = true; sb.textContent = "Starting…"; try { await api("/api/start-db", {}); await boot(); } catch (e) { banner(esc(e.message), "bad"); } };
+  const sb = $("#startDb"); if (sb) sb.onclick = async () => { sb.disabled = true; sb.textContent = "Starting…"; $("#panel").innerHTML = "<p class='muted'>Starting the database…</p>"; try { await api("/api/start-db", {}); await boot(); } catch (e) { banner(esc(e.message), "bad"); } };
   const xb = $("#stopDb"); if (xb) xb.onclick = async () => { await api("/api/stop-db", {}); await loadStatus(); };
 }
 
@@ -347,6 +347,7 @@ async function boot() {
   try {
     await loadStatus();
     if (!S.status.db_up) { $("#panel").innerHTML = "<p class='muted'>Start the database to load characters.</p>"; return; }
+    if (!S.catalog) $("#panel").innerHTML = "<p class='muted'>Loading characters…</p>";
     S.catalog = await api("/api/catalog");
     await loadChars();
     if (!S.chars.length) { $("#panel").innerHTML = "<p>No characters on your accounts yet.</p>"; return; }
@@ -1238,6 +1239,14 @@ function showTab(tab) {
   if (tab === "ingame") S.ui.ingame = S.ui.igError = null;     // look again: it may have changed outside the app
   render();
 }
+// an error in the page itself: shown in the red bar and written to editor.log beside the steps the page asked for
+function pageError(what) {
+  const text = String(what || "unknown error");
+  try { banner(esc("The page ran into an error: " + text), "bad"); } catch (_) { /* the banner itself failed */ }
+  api("/api/log", { text }).catch(() => {});
+}
+window.addEventListener("error", (e) => pageError(e.message + (e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : "")));
+window.addEventListener("unhandledrejection", (e) => pageError(e.reason && e.reason.message || e.reason));
 document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => showTab(b.dataset.tab));
 $("#applyBtn").onclick = apply;
 $("#clearBtn").onclick = () => { S.queue = []; S.bypass = []; queueChanged(); };
