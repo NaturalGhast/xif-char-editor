@@ -1958,8 +1958,8 @@ local function missionsTab()
             'done. Change allegiance above first (it can go in the same Apply).', C.muted);
     end
     wrapped('"Done through" flags the missions before it done and the ones after it not done, as in the desktop app; ' ..
-        "a nation's rank and the titles come with them. Mission key items are not given or taken: give the ones you " ..
-        'want in Key items.', C.muted);
+        "a nation's rank, the titles and the key items the missions hand out come with them (not the ones a done " ..
+        'mission uses up). Missions marked not done keep their key items.', C.muted);
     local steps = S.q[key];
     if steps == nil then txt('Asking the server...', C.muted); return; end
     local mk = 'missions:' .. log;

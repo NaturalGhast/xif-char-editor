@@ -405,6 +405,26 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(self.svc.state(self.char)["nation"], other)
         self.assertEqual(self.plan({"op": "set_missions", "log": other, "done": 1})["errors"], [])
 
+    def test_toau_jump_gives_the_mercenary_badge(self):
+        """Jumping past Immortal Sentries gives its Private Second Class badge (the mercenary rank that Runic Portals
+        and the staging points ask for), not the Supplies Package that mission uses up; a later badge is kept."""
+        ki = self.svc.rules.key_items
+        psc, pfc, pack = ki["PSC_WILDCAT_BADGE"], ki["PFC_WILDCAT_BADGE"], ki["SUPPLIES_PACKAGE"]
+        held = lambda: set(self.svc.state(self.char)["key_items"])
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 0}, {"op": "key_item", "ki": psc, "on": False},
+                                   {"op": "key_item", "ki": pfc, "on": False}, {"op": "key_item", "ki": pack, "on": False}])
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 1}])     # through 1: the package, for 2
+        self.assertIn(pack, held())
+        self.assertNotIn(psc, held())
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 5}])
+        self.assertIn(psc, held())
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 0}, {"op": "key_item", "ki": pack, "on": False},
+                                   {"op": "key_item", "ki": psc, "on": False}, {"op": "key_item", "ki": pfc, "on": True}])
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 5}])
+        self.assertNotIn(psc, held())                                               # promoted already: no second badge
+        self.assertNotIn(pack, held())                                              # used up within the jump
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 0}, {"op": "key_item", "ki": pfc, "on": False}])
+
     def test_merit_caps(self):
         cat = next(c for c in self.svc.catalog()["merit_categories"] if not c["job"] and len(c["merits"]) > 1)
         m = cat["merits"][0]

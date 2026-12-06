@@ -1832,6 +1832,157 @@ local MISSIONS = {
     },
 }
 
+-- [log][mission] = { the key items its script hands out, the ones it takes back }: read the way the world's own
+-- !skipmissions reads them (scripts/commands/skipmissions.lua), so a jump hands out what a skip would.
+local MISSION_KEY_ITEMS = {
+    [0] = {
+        SAVE_THE_CHILDREN = { { 'ORCISH_HUT_KEY' }, { 'ORCISH_HUT_KEY' } },
+        THE_RESCUE_DRILL = { { 'RESCUE_TRAINING_CERTIFICATE' }, { 'RESCUE_TRAINING_CERTIFICATE' } },
+        THE_DAVOI_REPORT = { { 'TEMPLE_KNIGHTS_DAVOI_REPORT' }, { 'LOST_DOCUMENT', 'TEMPLE_KNIGHTS_DAVOI_REPORT' } },
+        JOURNEY_ABROAD = {
+            { 'LETTER_TO_THE_CONSULS_SANDORIA', 'ADVENTURERS_CERTIFICATE' },
+            { 'KINDRED_REPORT', 'LETTER_TO_THE_CONSULS_SANDORIA' },
+        },
+        INFILTRATE_DAVOI = {
+            { 'ROYAL_KNIGHTS_DAVOI_REPORT' },
+            { 'ROYAL_KNIGHTS_DAVOI_REPORT', 'EAST_BLOCK_CODE', 'SOUTH_BLOCK_CODE', 'NORTH_BLOCK_CODE' },
+        },
+        APPOINTMENT_TO_JEUNO = { { 'LETTER_TO_THE_AMBASSADOR', 'DELKFUTT_KEY' }, { 'LETTER_TO_THE_AMBASSADOR' } },
+        MAGICITE = {
+            { 'ARCHDUCAL_AUDIENCE_PERMIT', 'LETTER_TO_ALDO', 'SILVER_BELL', 'AIRSHIP_PASS', 'YAGUDO_TORCH',
+              'MAGICITE_ORASTONE', 'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'MESSAGE_TO_JEUNO_SANDORIA' },
+            { 'LETTER_TO_ALDO', 'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'MAGICITE_ORASTONE' },
+        },
+        THE_RUINS_OF_FEI_YIN = {
+            { 'NEW_FEIYIN_SEAL', 'BURNT_SEAL' },
+            { 'MESSAGE_TO_JEUNO_SANDORIA', 'BURNT_SEAL', 'NEW_FEIYIN_SEAL' },
+        },
+        THE_SHADOW_LORD = { { 'SHADOW_FRAGMENT' }, { 'SHADOW_FRAGMENT' } },
+        LEAUTES_LAST_WISHES = { { 'PIECE_OF_PAPER' }, { 'DREAMROSE' } },
+        RANPERRES_FINAL_REST = { { 'ANCIENT_SAN_DORIAN_BOOK' }, { 'PIECE_OF_PAPER', 'ANCIENT_SAN_DORIAN_BOOK' } },
+        PRESTIGE_OF_THE_PAPSQUE = { {}, { 'ANCIENT_SAN_DORIAN_TABLET' } },
+        THE_SECRET_WEAPON = { { 'CRYSTAL_DOWSER' }, { 'CRYSTAL_DOWSER' } },
+        COMING_OF_AGE = { {}, { 'DROPS_OF_AMNIO' } },
+        LIGHTBRINGER = {
+            { 'CRYSTAL_DOWSER' },
+            { 'CRYSTAL_DOWSER', 'PIECE_OF_A_BROKEN_KEY1', 'PIECE_OF_A_BROKEN_KEY2', 'PIECE_OF_A_BROKEN_KEY3' },
+        },
+        BREAKING_BARRIERS = {
+            { 'FIGURE_OF_TITAN', 'FIGURE_OF_GARUDA', 'FIGURE_OF_LEVIATHAN' },
+            { 'FIGURE_OF_LEVIATHAN', 'FIGURE_OF_GARUDA', 'FIGURE_OF_TITAN' },
+        },
+        JOURNEY_TO_WINDURST = { { 'SHIELD_OFFERING' }, { 'SHIELD_OFFERING' } },
+    },
+    [1] = {
+        THE_ZERUHN_REPORT = { { 'ZERUHN_REPORT' }, { 'ZERUHN_REPORT' } },
+        GEOLOGICAL_SURVEY = {
+            { 'RED_ACIDITY_TESTER', 'BLUE_ACIDITY_TESTER' },
+            { 'BLUE_ACIDITY_TESTER', 'RED_ACIDITY_TESTER' },
+        },
+        THE_CRYSTAL_LINE = { { 'C_L_REPORT' }, { 'C_L_REPORT' } },
+        THE_EMISSARY = {
+            { 'LETTER_TO_THE_CONSULS_BASTOK', 'ADVENTURERS_CERTIFICATE' },
+            { 'KINDRED_REPORT', 'LETTER_TO_THE_CONSULS_BASTOK' },
+        },
+        JEUNO = { { 'LETTER_TO_THE_AMBASSADOR', 'DELKFUTT_KEY' }, { 'LETTER_TO_THE_AMBASSADOR' } },
+        MAGICITE = {
+            { 'ARCHDUCAL_AUDIENCE_PERMIT', 'LETTER_TO_ALDO', 'SILVER_BELL', 'AIRSHIP_PASS', 'YAGUDO_TORCH',
+              'MAGICITE_ORASTONE', 'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'MESSAGE_TO_JEUNO_BASTOK' },
+            { 'LETTER_TO_ALDO', 'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'MAGICITE_ORASTONE' },
+        },
+        DARKNESS_RISING = {
+            { 'NEW_FEIYIN_SEAL', 'BURNT_SEAL' },
+            { 'MESSAGE_TO_JEUNO_BASTOK', 'BURNT_SEAL', 'NEW_FEIYIN_SEAL' },
+        },
+        XARCABARD_LAND_OF_TRUTHS = { { 'SHADOW_FRAGMENT' }, { 'SHADOW_FRAGMENT' } },
+        RETURN_OF_THE_TALEKEEPER = { {}, { 'ALTEPA_MOONPEBBLE' } },
+        THE_FINAL_IMAGE = { {}, { 'REINFORCED_CERMET' } },
+        ON_MY_WAY = { { 'LETTER_FROM_WEREI' }, { 'LETTER_FROM_WEREI' } },
+        ENTER_THE_TALEKEEPER = { { 'OLD_PIECE_OF_WOOD' }, { 'OLD_PIECE_OF_WOOD' } },
+        THE_EMISSARY_WINDURST = { { 'SWORD_OFFERING', 'DULL_SWORD' }, { 'DULL_SWORD', 'SWORD_OFFERING' } },
+    },
+    [2] = {
+        THE_HORUTOTO_RUINS_EXPERIMENT = { { 'CRACKED_MANA_ORB' }, { 'CRACKED_MANA_ORB' } },
+        THE_HEART_OF_THE_MATTER = {
+            { 'FIRST_DARK_MANA_ORB', 'SECOND_DARK_MANA_ORB', 'THIRD_DARK_MANA_ORB', 'FOURTH_DARK_MANA_ORB',
+              'FIFTH_DARK_MANA_ORB', 'SIXTH_DARK_MANA_ORB', 'SOUTHEASTERN_STAR_CHARM' },
+            { 'SOUTHEASTERN_STAR_CHARM' },
+        },
+        THE_PRICE_OF_PEACE = { { 'FOOD_OFFERING', 'DRINK_OFFERING' }, { 'FOOD_OFFERING', 'DRINK_OFFERING' } },
+        LOST_FOR_WORDS = { { 'LAPIS_MONOCLE', 'HIDEOUT_KEY' }, { 'LAPIS_CORAL', 'LAPIS_MONOCLE', 'HIDEOUT_KEY' } },
+        A_TESTING_TIME = { { 'CREATURE_COUNTER_MAGIC_DOLL' }, { 'CREATURE_COUNTER_MAGIC_DOLL' } },
+        THE_THREE_KINGDOMS = {
+            { 'LETTER_TO_THE_CONSULS_WINDURST', 'ADVENTURERS_CERTIFICATE' },
+            { 'KINDRED_REPORT', 'LETTER_TO_THE_CONSULS_WINDURST' },
+        },
+        TO_EACH_HIS_OWN_RIGHT = { { 'STARWAY_STAIRWAY_BAUBLE' }, {} },
+        WRITTEN_IN_THE_STARS = { { 'CHARM_OF_LIGHT' }, { 'CHARM_OF_LIGHT' } },
+        A_NEW_JOURNEY = {
+            { 'STAR_CRESTED_SUMMONS_1', 'LETTER_TO_THE_AMBASSADOR', 'DELKFUTT_KEY' },
+            { 'STAR_CRESTED_SUMMONS_1', 'LETTER_TO_THE_AMBASSADOR' },
+        },
+        MAGICITE = {
+            { 'ARCHDUCAL_AUDIENCE_PERMIT', 'LETTER_TO_ALDO', 'SILVER_BELL', 'MAGICITE_ORASTONE', 'YAGUDO_TORCH',
+              'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'AIRSHIP_PASS', 'MESSAGE_TO_JEUNO_WINDURST' },
+            { 'LETTER_TO_ALDO', 'MAGICITE_OPTISTONE', 'MAGICITE_AURASTONE', 'MAGICITE_ORASTONE' },
+        },
+        THE_FINAL_SEAL = {
+            { 'NEW_FEIYIN_SEAL', 'BURNT_SEAL' },
+            { 'MESSAGE_TO_JEUNO_WINDURST', 'BURNT_SEAL', 'NEW_FEIYIN_SEAL' },
+        },
+        THE_SHADOW_AWAITS = {
+            { 'STAR_CRESTED_SUMMONS_1', 'SHADOW_FRAGMENT' },
+            { 'STAR_CRESTED_SUMMONS_1', 'SHADOW_FRAGMENT' },
+        },
+        FULL_MOON_FOUNTAIN = { { 'SOUTHWESTERN_STAR_CHARM' }, { 'SOUTHWESTERN_STAR_CHARM' } },
+        SAINTLY_INVITATION = {
+            { 'HOLY_ONES_INVITATION', 'BALGA_CHAMPION_CERTIFICATE', 'HOLY_ONES_OATH' },
+            { 'HOLY_ONES_OATH', 'HOLY_ONES_INVITATION', 'BALGA_CHAMPION_CERTIFICATE' },
+        },
+        THE_SIXTH_MINISTRY = { { 'OPTISTERY_RING', 'BLANK_BOOK_OF_THE_GODS' }, { 'OPTISTERY_RING' } },
+        AWAKENING_OF_THE_GODS = { { 'BOOK_OF_THE_GODS' }, { 'BLANK_BOOK_OF_THE_GODS' } },
+        VAIN = { { 'STAR_SEEKER', 'MAGIC_DRAINED_STAR_SEEKER' }, { 'MAGIC_DRAINED_STAR_SEEKER', 'STAR_SEEKER' } },
+        THE_JESTER_WHOD_BE_KING = {
+            { 'AURASTERY_RING', 'RHINOSTERY_RING', 'ORASTERY_RING', 'GLOVE_OF_PERPETUAL_TWILIGHT', 'OPTISTERY_RING',
+              'MANUSTERY_RING' },
+            { 'BOOK_OF_THE_GODS', 'MANUSTERY_RING', 'OPTISTERY_RING', 'AURASTERY_RING', 'RHINOSTERY_RING',
+              'ORASTERY_RING', 'GLOVE_OF_PERPETUAL_TWILIGHT' },
+        },
+        DOLL_OF_THE_DEAD = { { 'LETTER_FROM_ZONPA_ZIPPA' }, { 'LETTER_FROM_ZONPA_ZIPPA' } },
+        MOON_READING = {
+            { 'ANCIENT_VERSE_OF_ALTEPA', 'ANCIENT_VERSE_OF_ROMAEVE', 'ANCIENT_VERSE_OF_UGGALEPIH' },
+            { 'ANCIENT_VERSE_OF_ROMAEVE', 'ANCIENT_VERSE_OF_ALTEPA', 'ANCIENT_VERSE_OF_UGGALEPIH' },
+        },
+    },
+    [3] = {
+        THE_NEW_FRONTIER = { { 'MAP_OF_NORG' }, {} },
+        KAZHAMS_CHIEFTAINESS = { { 'SACRIFICIAL_CHAMBER_KEY' }, {} },
+        THE_TEMPLE_OF_UGGALEPIH = { { 'DARK_FRAGMENT' }, { 'SACRIFICIAL_CHAMBER_KEY' } },
+        THE_CHAMBER_OF_ORACLES = { { 'PRISMATIC_FRAGMENT' }, {} },
+        THE_MITHRA_AND_THE_CRYSTAL = { { 'SCRAP_OF_PAPYRUS', 'CERULEAN_CRYSTAL' }, { 'SCRAP_OF_PAPYRUS' } },
+    },
+    [4] = {
+        LAND_OF_SACRED_SERPENTS = { { 'SUPPLIES_PACKAGE' }, {} },
+        IMMORTAL_SENTRIES = { { 'PSC_WILDCAT_BADGE' }, { 'SUPPLIES_PACKAGE' } },
+        KNIGHT_OF_GOLD = { { 'RAILLEFALS_LETTER' }, {} },
+        CONFESSIONS_OF_ROYALTY = { {}, { 'RAILLEFALS_LETTER' } },
+        WESTERLY_WINDS = { { 'RAILLEFALS_NOTE' }, { 'RAILLEFALS_NOTE' } },
+        UNDERSEA_SCOUTING = { { 'ASTRAL_COMPASS' }, {} },
+        ROYAL_PUPPETEER = { { 'VIAL_OF_SPECTRAL_SCENT' }, {} },
+        LOST_KINGDOM = { { 'EPHRAMADIAN_GOLD_COIN' }, { 'VIAL_OF_SPECTRAL_SCENT' } },
+        PREVALENCE_OF_PIRATES = { { 'PERIQIA_ASSAULT_AREA_ENTRY_PERMIT' }, {} },
+        SHADES_OF_VENGEANCE = { { 'PERIQIA_ASSAULT_AREA_ENTRY_PERMIT' }, {} },
+        TESTING_THE_WATERS = { { 'PERCIPIENT_EYE' }, { 'EPHRAMADIAN_GOLD_COIN' } },
+        GAZE_OF_THE_SABOTEUR = { { 'LUMINIAN_DAGGER' }, { 'PERCIPIENT_EYE' } },
+        STIRRINGS_OF_WAR = { { 'ALLIED_COUNCIL_SUMMONS' }, {} },
+        LIGHT_OF_JUDGMENT = { { 'NYZUL_ISLE_ROUTE' }, {} },
+        PATH_OF_DARKNESS = { { 'NYZUL_ISLE_ROUTE' }, {} },
+        FANGS_OF_THE_LION = { { 'MYTHRIL_MIRROR' }, {} },
+        NASHMEIRAS_PLEA = { { 'MYTHRIL_MIRROR' }, {} },
+    },
+}
+m.missionKeyItems = MISSION_KEY_ITEMS -- (for the tests)
+
 local function missionLog(logWord)
     local log = tonumber(logWord)
     local m = log and MISSIONS[log]
@@ -1847,7 +1998,7 @@ local function missionLog(logWord)
     local steps = {}
     for _, st in ipairs(m.steps) do
         if ids[st[2]] then
-            steps[#steps + 1] = { number = st[1], id = ids[st[2]], name = st[3], rank = st[4], title = st[5] }
+            steps[#steps + 1] = { number = st[1], enum = st[2], id = ids[st[2]], name = st[3], rank = st[4], title = st[5] }
         end
     end
 
@@ -1870,12 +2021,14 @@ function edits.missions(player, logWord, doneWord)
         return nil, 'That log has ' .. #steps .. ' missions.'
     end
 
-    local changed, auto = 0, {}
+    local changed, auto, kis = 0, {}, MISSION_KEY_ITEMS[log] or {}
+    local nowDone, undoneGave = {}, false
     for i = #steps, done + 1, -1 do
         if player:hasCompletedMission(log, steps[i].id) then
             player:delMission(log, steps[i].id)
             clearVars(player, string.format('Mission[%d][%d]', log, steps[i].id))
             changed = changed + 1
+            undoneGave = undoneGave or (kis[steps[i].enum] ~= nil and #kis[steps[i].enum][1] > 0)
         end
     end
 
@@ -1894,6 +2047,7 @@ function edits.missions(player, logWord, doneWord)
             player:completeMission(log, st.id)
             clearVars(player, string.format('Mission[%d][%d]', log, st.id))
             changed = changed + 1
+            nowDone[#nowDone + 1] = st
         end
     end
 
@@ -1915,6 +2069,35 @@ function edits.missions(player, logWord, doneWord)
             player:addTitle(t)
             auto[#auto + 1] = "Title '" .. pretty(steps[i].title:lower()) .. "' earned."
         end
+    end
+
+    -- key items: what the missions marked done now hand out, less what a done mission takes back (ToA's mercenary
+    -- badge stays, its Supplies Package is used up at once); no second badge for a mercenary promoted already
+    local taken, badge = {}, false
+    for i = 1, done do
+        for _, name in ipairs((kis[steps[i].enum] or { {}, {} })[2]) do
+            taken[name] = true
+        end
+    end
+
+    for name, ki in pairs(xi.keyItem or {}) do
+        if type(name) == 'string' and name:find('_WILDCAT_BADGE$') and player:hasKeyItem(ki) then
+            badge = true
+        end
+    end
+
+    for _, st in ipairs(nowDone) do
+        for _, name in ipairs((kis[st.enum] or { {}, {} })[1]) do
+            local ki = xi.keyItem and xi.keyItem[name]
+            if ki and not taken[name] and not (badge and name:find('_WILDCAT_BADGE$')) and not player:hasKeyItem(ki) then
+                player:addKeyItem(ki)
+                auto[#auto + 1] = "Key item '" .. pretty(name:lower()) .. "' given (" .. st.name .. ').'
+            end
+        end
+    end
+
+    if undoneGave then
+        auto[#auto + 1] = 'Key items from the missions marked not done are not taken back.'
     end
 
     if log <= 2 then

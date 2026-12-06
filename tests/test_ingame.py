@@ -17,6 +17,7 @@ except ImportError:                       # the tests need lupa; skip without it
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "ingame", "server", "xifedit.lua")
 ADDON = os.path.join(ROOT, "ingame", "addon", "xifedit", "xifedit.lua")
+KIT_SCRIPTS = os.environ.get("XIF_KIT_SCRIPTS", r"D:\XIForeverOffline\server\scripts")
 SERVER_VERSION = re.search(r"^local VERSION = '([^']+)'", open(SERVER, encoding="utf-8").read(), re.M).group(1)
 
 
@@ -543,6 +544,43 @@ class ServerModuleTests(unittest.TestCase):
         self.assertTrue(self.run_cmd("quest 7 1 done", player=p)[0].startswith("xifedit:error|That quest log is not in this world's era"))
         said = self.run_cmd("query quests 0", player=p)
         self.assertEqual(said, ["xifedit:qs|log=0,41=1,60=2", "xifedit:end|query"])
+
+    def test_missions_hand_out_their_lasting_key_items(self):
+        """What a jump marks done hands out its key items, less what a done mission takes back; no second mercenary
+        badge for one promoted already; un-done missions don't take theirs back (and say so)."""
+        self.lua.execute("""
+            xi.keyItem.SUPPLIES_PACKAGE, xi.keyItem.PSC_WILDCAT_BADGE = 1001, 780
+            xi.keyItem.PFC_WILDCAT_BADGE, xi.keyItem.RAILLEFALS_LETTER = 781, 1002
+        """)
+        kis = self.module.missionKeyItems[0]
+        kis.SMASH_THE_ORCISH_SCOUTS = self.lua.eval("{ { 'SUPPLIES_PACKAGE' }, {} }")
+        kis.BAT_HUNT = self.lua.eval("{ { 'PSC_WILDCAT_BADGE', 'RAILLEFALS_LETTER' }, { 'SUPPLIES_PACKAGE' } }")
+        p = self.player()
+        said = self.joined(self.run_cmd("missions 0 1", player=p))
+        self.assertIn("Key item 'Supplies Package' given (Smash the Orcish Scouts).", said)
+        self.assertTrue(p.kis[1001] and p.kis[780] is None)
+        p = self.player()
+        self.run_cmd("missions 0 2", player=p)
+        self.assertEqual((p.kis[1001], p.kis[780], p.kis[1002]), (None, True, True))
+        said = self.joined(self.run_cmd("missions 0 0", player=p))
+        self.assertIn("not taken back", said)
+        self.assertTrue(p.kis[780])
+        p = self.player()
+        p.kis[781] = True                                                   # promoted to Private First Class
+        self.run_cmd("missions 0 2", player=p)
+        self.assertEqual((p.kis[780], p.kis[1002]), (None, True))
+
+    @unittest.skipUnless(os.path.isdir(KIT_SCRIPTS), "the world's mission scripts are not on this PC")
+    def test_mission_key_items_match_the_desktop_reading(self):
+        from xifedit import gamedata as G
+        reading = G.missions(KIT_SCRIPTS)
+        table = self.module.missionKeyItems
+        for log in (0, 1, 2, 3, 4):
+            ours = {e: (list(v[1].values()), list(v[2].values())) for e, v in table[log].items()}
+            want = {m["enum"]: (m["gives"], m["takes"]) for m in reading[log] if m["gives"] or m["takes"]}
+            self.assertEqual({e: ours[e] for e in ours}, {e: want[e] for e in ours}, log)
+            if log == 4:
+                self.assertEqual(ours["IMMORTAL_SENTRIES"], (["PSC_WILDCAT_BADGE"], ["SUPPLIES_PACKAGE"]))
 
     def test_missions_done_through_with_rank(self):
         p = self.player()

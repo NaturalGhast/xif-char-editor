@@ -1127,9 +1127,19 @@ class Editor:
                 if c.rank_points:
                     c.rank_points = 0
                     self.auto("Rank points reset to 0.")
-        if any(m["key_items"] for m in changed):
-            self.warn("Mission key items are not given or taken: most are used up later in the story. Give the ones "
-                      "you want in Key Items.")
+        # key items, as the world's own !skipmissions hands them out: what the missions marked done now give, less
+        # what a done mission takes back (ToA's mercenary badge stays; its Supplies Package is used up at once)
+        now_done = [m for m in changed if c.mission_done(log, m["id"])]
+        taken = {n for m in steps[:done] for n in m["takes"]}
+        badge = any(c.has_key_item(ki) for n, ki in self.rules.key_items.items() if n.endswith("_WILDCAT_BADGE"))
+        for m in now_done:
+            for name in m["gives"]:
+                if name in taken or (badge and name.endswith("_WILDCAT_BADGE")):
+                    continue                 # a later badge already stands for the mercenary rank
+                self._ki(name, True, f" ({m['name']})")
+        if any(m["gives"] for m in changed if m not in now_done):
+            self.warn("Key items from the missions marked not done are not taken back: take the ones you don't want "
+                      "in Key Items.")
 
     # ------------------------------------------------------------- merits
     def _merit(self, mid):
