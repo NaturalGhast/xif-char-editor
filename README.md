@@ -12,6 +12,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.2:** a mission jump now gives the key items those missions hand out, as the world's own `!skipmissions` does. Jumping Treasures of Aht Urhgan past Immortal Sentries gives its mercenary badge, which the Runic Portal, the staging points and Assault need. In the app and in the game: update the add-on on the app's In-game add-on tab, then restart the world.
+
 **New in 2.0.1:** the in-game editor no longer refuses a world whose co-op was never switched on ("works only in an XI: Forever Offline world"). Update the app, press **Update to v2.0.1** on its In-game add-on tab, then restart the world.
 
 **New in 2.0.0**
