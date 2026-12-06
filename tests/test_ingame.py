@@ -107,7 +107,10 @@ class ServerModuleTests(unittest.TestCase):
             coop_file = "return { hosting = false, world = 'w' }"   -- modules/custom/lua/coop_config.lua (nil: no file)
             xi.coop = { isGuest = function(p) return false end }     -- XI: Forever Offline's co-op script (coop.lua)
             loadfile = function(path)
-                if path ~= 'modules/custom/lua/coop_config.lua' or coop_file == nil then return nil end
+                if path ~= 'modules/custom/lua/coop_config.lua' or coop_file == nil then
+                    return nil, 'cannot open ' .. path    -- (LuaJIT's words for a file that isn't there)
+                end
+                if coop_file == false then return nil, path .. ':1: unexpected symbol' end  -- (a file that won't load)
                 return load(coop_file)
             end
             function make_player(guest)  -- (a player as the module sees one)
@@ -659,7 +662,7 @@ class ServerModuleTests(unittest.TestCase):
         self.assertTrue(said[0].startswith("xifedit:error|The server could not read its item list"), said[0])
 
     def test_edits_refused_like_everything_else(self):
-        for coop, guest in (("return { hosting = true, world = 'w' }", False), (self.PRIVATE, True), (None, False)):
+        for coop, guest in (("return { hosting = true, world = 'w' }", False), (self.PRIVATE, True), (False, False)):
             p = self.lua.eval(f"make_player({'true' if guest else 'false'})")
             said = self.run_cmd("gil 1", coop=coop, player=p)
             self.assertTrue(said[0].startswith("xifedit:refused|"))
@@ -679,13 +682,20 @@ class ServerModuleTests(unittest.TestCase):
         self.assertTrue(said[0].startswith("xifedit:refused|hosting|"))
 
     def test_not_an_xifo_world_refuses(self):
-        """No co-op file from the launcher (another server), a broken one, or no co-op script: refused, for everyone."""
-        for coop in (None, "error('broken')", "return 'x'", "return { world = 'w' }"):
+        """A co-op file the launcher didn't write (broken, or the wrong shape), or no co-op script: refused, for everyone."""
+        for coop in (False, "error('broken')", "return 'x'", "return { world = 'w' }"):
             said = self.run_cmd("hello", coop=coop)
             self.assertEqual(len(said), 1, coop)
             self.assertTrue(said[0].startswith("xifedit:refused|notxifo|"), coop)
         self.lua.execute("xi.coop = nil")
         self.assertTrue(self.run_cmd("state")[0].startswith("xifedit:refused|notxifo|"))
+        self.assertTrue(self.run_cmd("state", coop=None)[0].startswith("xifedit:refused|notxifo|"))
+
+    def test_co_op_never_switched_on_is_private(self):
+        """The launcher writes coop_config.lua only once co-op has been switched on: no file is a private world."""
+        self.assertEqual(self.run_cmd("hello", coop=None), ["xifedit:hello|" + SERVER_VERSION + "|private"])
+        self.assertTrue(self.run_cmd("state", coop=None)[0].startswith("xifedit:char|"))
+        self.assertTrue(self.run_cmd("state", coop=None, guest=True)[0].startswith("xifedit:refused|visitor|"))
 
     def test_visitor_refused(self):
         said = self.run_cmd("state", guest=True)              # the character variable alone is enough

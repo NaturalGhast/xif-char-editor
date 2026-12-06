@@ -5,8 +5,9 @@
 -- the "xifedit:" lines this module answers with; it keeps them out of the chat log.
 --
 -- ONLY FOR YOUR OWN WORLD, PLAYED ON THIS PC. The command answers nothing but a refusal when:
---   * the server is not an XI: Forever Offline world started by its launcher: the launcher writes coop_config.lua at
---     every start and the world loads its co-op script (custom/late/coop.lua); a server without both is refused;
+--   * the server is not an XI: Forever Offline world: one without the kit's co-op script (custom/late/coop.lua), or
+--     with a coop_config.lua the launcher did not write, is refused (the launcher writes that file at every PLAY once
+--     co-op has been switched on; with co-op never switched on there is none, and the world is private);
 --   * the character is a co-op visitor (it came from another world over the network);
 --   * the world is hosting co-op (the launcher then points the game at a network address, so other PCs can play in it).
 -- With hosting off, the launcher points every zone at 127.0.0.1: only a game on this PC can be in the world at all.
@@ -50,11 +51,16 @@ local function line(player, text)
 end
 
 -- The launcher's word on this world, read again at every command (it rewrites the file at every PLAY):
--- 'private', 'hosting', or nil when there is no such file, or one that can't be read (then this is no world the
--- XI: Forever Offline launcher started, or not one it can vouch for).
+-- 'private', 'hosting', or nil for a file that is there but can't be read (not one the launcher wrote).
+-- No file at all is 'private': the launcher writes it only once co-op has been switched on (CO-OP page), so a
+-- player who never did has none, and the world's co-op script (coop.lua) then takes it as hosting off too.
 local function worldState(load)
-    local chunk = (load or loadfile)(COOP_CONFIG)
+    local chunk, err = (load or loadfile)(COOP_CONFIG)
     if not chunk then
+        if tostring(err):find('cannot open', 1, true) then
+            return 'private'
+        end
+
         return nil
     end
 
