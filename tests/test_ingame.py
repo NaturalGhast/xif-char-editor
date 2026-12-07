@@ -619,6 +619,22 @@ class ServerModuleTests(unittest.TestCase):
         self.assertEqual(self.run_cmd("query titles", player=p), ["xifedit:ti|cur=209,209", "xifedit:end|query"])
         self.assertEqual(self.run_cmd("query kis", player=p), ["xifedit:kis|", "xifedit:end|query"])
 
+    def test_fame_query(self):
+        p = self.player()
+        p.fame[0], p.fame[1], p.fame[3], p.fame[5] = 613, 275, 340, 20
+        said = self.run_cmd("query fame", player=p)
+        self.assertEqual(said, ["xifedit:fame|0=613/9,1=275/4,2=0/1,3=340/5,4=0/1,5=20/1", "xifedit:end|query"])
+        # Abyssea's nine and Adoulin only in an era that has them (a longer answer would go on in more "fame|" lines)
+        self.lua.execute("xi.settings.main.ENABLE_ABYSSEA = 1; xi.settings.main.ENABLE_SOA = 1")
+        p.fame[15] = 500
+        said = self.run_cmd("query fame", player=p)
+        self.assertEqual(said[-1], "xifedit:end|query")
+        self.assertTrue(all(line.startswith("xifedit:fame|") for line in said[:-1]))
+        areas = ",".join(line[len("xifedit:fame|"):] for line in said[:-1]).split(",")
+        self.assertEqual([a.split("=")[0] for a in areas], [str(n) for n in range(16)])
+        self.assertIn("15=500/7", areas)
+        self.assertTrue(all(len(line) <= 150 for line in said))
+
     def test_points_and_merits(self):
         self.lua.execute("xi.settings.main.ENABLE_TOAU = 1")              # Aht Urhgan's points, locker, portals
         p = self.player()

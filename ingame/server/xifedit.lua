@@ -3010,6 +3010,24 @@ function queries.missions(player, logWord)
     listLines(player, 'ms', parts)
 end
 
+-- Fame in every area the world has: "fame|<area>=<points>/<level>,..." by xi.fameArea's numbers. Jeuno (3) and
+-- Selbina / Rabao (4) are the server's own sums of the nations'. Abyssea's nine (6-14) only with Abyssea on, Adoulin
+-- (15) only with Seekers of Adoulin. For add-ons that show fame (xifui's Reputation page); nothing is changed.
+local FAME_AREA_ERA = { [6] = 'ABYSSEA', [7] = 'ABYSSEA', [8] = 'ABYSSEA', [9] = 'ABYSSEA', [10] = 'ABYSSEA',
+                        [11] = 'ABYSSEA', [12] = 'ABYSSEA', [13] = 'ABYSSEA', [14] = 'ABYSSEA', [15] = 'SOA' }
+
+function queries.fame(player)
+    local parts = {}
+    for area = 0, 15 do
+        if tagInEra(FAME_AREA_ERA[area]) then
+            local pts = player:getFame(area) or 0
+            parts[#parts + 1] = area .. '=' .. pts .. '/' .. fameLevel(pts)
+        end
+    end
+
+    listLines(player, 'fame', parts)
+end
+
 function queries.kis(player)
     local parts = {}
     for _, id in pairs(xi.keyItem or {}) do
