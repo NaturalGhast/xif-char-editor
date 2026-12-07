@@ -12,6 +12,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.5:** the runic portals on the Feature Unlocks tab (and in the game) are now also called what most players know them as: the staging points. Their note lists every way the game lets you make the trip, 200 Imperial Standing included.
+
 **New in 2.0.4:** the app finds your XI Forever Offline folder when the launcher's setup put the game server in a folder of its own (config.json's `server_dir`). If a folder is refused, the message says what is missing. Picking the folder around it (an unzipped "XI Forever Offline" inside one of the same name) works too.
 
 **New in 2.0.3:** the app no longer sits on "Loading" without a word when the database doesn't answer: after a minute it says so (security software holding up its connection is the usual cause). `%LOCALAPPDATA%\XIForeverCharEditor\editor.log` now notes each step it takes, so a problem report can show where it stopped.
