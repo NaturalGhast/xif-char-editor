@@ -55,7 +55,7 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 |---|---|
 | Identity | Name, race and gender, face (picked from the character creation portraits), size. Allegiance (nation). Send the character back to its home point. |
 | Jobs | Level of every job, unlocking and locking jobs, main and support job. |
-| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals, Home Point and Survival Guide warps, automaton attachments. |
+| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals (staging points), Home Point and Survival Guide warps, automaton attachments. |
 | Spells | Single spells, or every spell the levels allow, for all jobs or for one job. |
 | Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Quest weapon skills. Craft levels and guild ranks. |
 | Missions | How far the nation's story, Rise of the Zilart and Treasures of Aht Urhgan are done, with the nation rank, titles and key items they give. |
@@ -137,7 +137,7 @@ A hardcore character can be edited, with a warning.
 | Gobbiebag | Parts I–X: the quests are flagged and the inventory and satchel grow 5 slots per part, never below the world's `START_INVENTORY`. |
 | Mog Locker | Never opened, lease run out, or leased for a number of days or for good, Al Zahbi only or all areas. Opening it gives 30 slots. (ToAU) |
 | Mog Sack | Not bought, or 30–80 slots. The 9,980 gil it costs in the game isn't charged. |
-| Outposts, runic portals | Outpost warps of the character's nation; the six runic portals (ToAU). Using them still needs what the game asks: the region in allied hands, assault orders or a permit. |
+| Outposts, runic portals | Outpost warps of the character's nation; the six runic portals (ToAU), the staging points the Runic Portal in Whitegate takes you to. Using them still needs what the game asks: the region in allied hands for an outpost; for a staging point, assault orders, a Runic Portal Use Permit or 200 Imperial Standing (free with the Captain badge). |
 
 </details>
 

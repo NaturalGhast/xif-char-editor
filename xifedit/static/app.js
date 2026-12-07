@@ -666,10 +666,10 @@ const TABS = {
           <div class="grid3">${F.outposts.map((o) => `<label><input type="checkbox" data-op="${o.id}" ${opOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
           <p class="muted small">An outpost's warp opens when you talk to its guard. Warping there still needs the region in your nation's (or an ally's) hands, as in the game.
             ${F.unlock_outpost_warps ? "This world's UNLOCK_OUTPOST_WARPS setting already opens some for everyone." : ""}</p></div>
-        ${F.toau ? `<div class="card"><h3>Runic portals</h3>
+        ${F.toau ? `<div class="card"><h3>Runic portals (staging points)</h3>
           <div class="row"><button data-rpall="1">All</button><button data-rpall="0">None</button></div>
           <div class="grid3">${F.runic_portals.map((o) => `<label><input type="checkbox" data-rp="${o.id}" ${rpOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
-          <p class="muted small">Attuned portals in Aht Urhgan Whitegate. Using one still needs assault orders or a permit, as in the game.</p></div>` : ""}
+          <p class="muted small">The staging points the Runic Portal in Aht Urhgan Whitegate can take you to. A trip still needs what the game asks: assault orders, a Runic Portal Use Permit, or 200 Imperial Standing (free with the Captain badge).</p></div>` : ""}
         ${checklist("home_point", "point", c.home_points, s.home_points, "Home Point warps",
           "Registered by touching each crystal. This world has the Home Point teleport switched on (a later addition to the game); warping still costs what the crystal asks.", "hp")}
         ${checklist("survival_guide", "guide", c.survival_guides, s.survival_guides, "Survival Guides",

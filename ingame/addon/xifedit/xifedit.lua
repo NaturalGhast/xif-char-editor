@@ -2392,7 +2392,7 @@ local function unlocksTab()
         for n, name in ipairs(RUNIC_PORTALS) do
             runic[#runic + 1] = { key = tostring(n), name = name, on = bit.band(ft.runic or 0, bit.lshift(1, n)) ~= 0 };
         end
-        openList('Runic portals', 'runic', runic, 'Open', 'runic');
+        openList('Runic portals (staging points)', 'runic', runic, 'Open', 'runic');
     end
     local hps = {};
     for _, hp in ipairs(HOME_POINTS) do

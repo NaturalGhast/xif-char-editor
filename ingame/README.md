@@ -12,7 +12,7 @@ The character editor as a window inside the game, for **XI: Forever Offline only
 - **Quests:** every quest log of the era, set to not started, active or complete (a quest that unlocks a job, support jobs or a level cap does that too).
 - **Nation & missions:** allegiance, the missions done in each log (with their titles and nation rank), and fame.
 - **Key items & titles:** give or take key items; earn titles and pick the one shown.
-- **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals, Home Points, Survival Guides) and automaton attachments.
+- **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals for the staging points, Home Points, Survival Guides) and automaton attachments.
 - **Desktop app only:** a list of what the in-game editor can't do, inside the game itself (see [below](#what-only-the-desktop-app-does)).
 
 The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, with the desktop app's rules, and an error stops the rest so you can fix it or take it off. When a change breaks a game rule that the desktop app lets you bypass (a second Rare item, a job unlocked without its quest...), it waits with a **Bypass** button. Level edits are refused in a fight and while your level is synced or restricted.
