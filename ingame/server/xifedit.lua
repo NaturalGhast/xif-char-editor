@@ -2874,6 +2874,66 @@ function edits.attachment(player, which, onoff)
     return opened(done, which == 'all', 'Automaton attachment', 'unlocked')
 end
 
+-- Assault missions (enum/assault.lua: xi.assault.mission ids), ten an area, then Nyzul Isle
+local ASSAULTS = {
+    'Leujaoam Cleansing', 'Orichalcum Survey', 'Escort Professor Chanoix', 'Shanarha Grass Conservation', 'Counting Sheep',
+    'Supplies Recovery', 'Azure Experiments', 'Imperial Code', 'Red Versus Blue', 'Bloody Rondo',
+    'Imperial Agent Rescue', 'Preemptive Strike', 'Sagelord Elimination', 'Breaking Morale', 'The Double Agent',
+    'Imperial Treasure Retrieval', 'Blitzkrieg', 'Marids in the Mist', 'Azure Ailments', 'The Susanoo Shuffle',
+    'Excavation Duty', 'Lebros Supplies', 'Troll Fugitives', 'Evade and Escape', 'Siegemaster Assassination',
+    'Apkallu Breeding', 'Wamoura Farm Raid', 'Egg Conservation', 'Operation: Black Pearl', 'Better Than One',
+    'Seagull Grounded', 'Requiem', 'Saving Private Ryaaf', 'Shooting Down the Baron', 'Building Bridges',
+    'Stop the Bloodshed', 'Defuse the Threat', 'Operation: Snake Eyes', 'Wake the Puppet', 'The Price is Right',
+    'Golden Salvage', 'Lamia No. 13', 'Extermination', 'Demolition Duty', 'Searat Salvation',
+    'Apkallu Seizure', 'Lost and Found', 'Deserter', 'Desperately Seeking Cephalopods', "Bellerophon's Bliss",
+    'Nyzul Isle Investigation', 'Nyzul Isle Uncharted Area Survey',
+}
+
+-- "assault <id|areaN|all> on": flags assaults cleared (areaN = the area starting at id N). The order in hand stays.
+function edits.assault(player, which, onoff)
+    if not tagInEra('TOAU') then
+        return nil, 'Assaults came with Treasures of Aht Urhgan, which is off in this world.'
+    end
+
+    local first = tonumber(tostring(which):match('^area(%d+)$'))
+    local list = {}
+    for id = 1, #ASSAULTS do
+        if which == 'all' or tonumber(which) == id or (first and id >= first and (first == 51 or id < first + 10)) then
+            list[#list + 1] = id
+        end
+    end
+
+    if #list == 0 then
+        return nil, 'There is no assault ' .. tostring(which) .. '.'
+    end
+
+    if onoff == 'off' then
+        return nil, "Taking back a cleared assault can't be done while you are logged in. Use the desktop app with the world stopped."
+    end
+
+    -- completeAssault clears the order in hand: each is made the current order first, then the old order put back
+    local current = player:getCurrentAssault() or 0
+    local done = {}
+    for _, id in ipairs(list) do
+        if not player:hasCompletedAssault(id) then
+            player:addAssault(id)
+            player:completeAssault(id)
+            done[#done + 1] = ASSAULTS[id]
+        end
+    end
+
+    if current ~= 0 and player:getCurrentAssault() ~= current then
+        player:addAssault(current)
+    end
+
+    if #done == 0 then
+        return 'Already cleared: nothing to do.'
+    end
+
+    local what = (#done > 3 and not tonumber(which)) and ('all ' .. #done) or table.concat(done, ', ')
+    return 'Assault' .. (#done > 1 and 's' or '') .. ' cleared: ' .. what .. '.'
+end
+
 -- a list sent as lines of one kind, each short enough for the chat (the add-on joins them)
 local function listLines(player, kind, parts)
     local cur = {}
@@ -3101,6 +3161,16 @@ function queries.unlocks(player)
     end
 
     listLines(player, 'at', ats)
+    local done = {}
+    if tagInEra('TOAU') then
+        for id = 1, #ASSAULTS do
+            if player:hasCompletedAssault(id) then
+                done[#done + 1] = tostring(id)
+            end
+        end
+    end
+
+    listLines(player, 'as', done)
 end
 
 local command = {}

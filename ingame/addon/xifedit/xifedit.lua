@@ -324,7 +324,7 @@ local function onLine(payload)
                 S.nation.fame[key] = { points = tonumber(pts), level = tonumber(level) };
             end
         end
-    elseif (kind == 'pt' or kind == 'ft' or kind == 'hp' or kind == 'sg' or kind == 'at') and S.qAsk then
+    elseif (kind == 'pt' or kind == 'ft' or kind == 'hp' or kind == 'sg' or kind == 'at' or kind == 'as') and S.qAsk then
         local b = S.qAsk.build;
         b[kind] = b[kind] or {};
         for part in rest:gmatch('[^,]+') do
@@ -2167,6 +2167,21 @@ local SURVIVAL_GUIDES = {
     { 2, 29, "Dragons Aery", "BASE" }, { 2, 30, "Valley of Sorrows", "BASE" }, { 2, 31, "Ifrit's Cauldron", "BASE" },
     { 3, 0, "Zeruhn Mines", "BASE" }, { 3, 1, "Eastern Adoulin", "SOA" },
 }
+-- Assault missions by id (xi.assault.mission), ten an area, then Nyzul Isle; { first id, area }
+local ASSAULTS = {
+    'Leujaoam Cleansing', 'Orichalcum Survey', 'Escort Professor Chanoix', 'Shanarha Grass Conservation', 'Counting Sheep',
+    'Supplies Recovery', 'Azure Experiments', 'Imperial Code', 'Red Versus Blue', 'Bloody Rondo',
+    'Imperial Agent Rescue', 'Preemptive Strike', 'Sagelord Elimination', 'Breaking Morale', 'The Double Agent',
+    'Imperial Treasure Retrieval', 'Blitzkrieg', 'Marids in the Mist', 'Azure Ailments', 'The Susanoo Shuffle',
+    'Excavation Duty', 'Lebros Supplies', 'Troll Fugitives', 'Evade and Escape', 'Siegemaster Assassination',
+    'Apkallu Breeding', 'Wamoura Farm Raid', 'Egg Conservation', 'Operation: Black Pearl', 'Better Than One',
+    'Seagull Grounded', 'Requiem', 'Saving Private Ryaaf', 'Shooting Down the Baron', 'Building Bridges',
+    'Stop the Bloodshed', 'Defuse the Threat', 'Operation: Snake Eyes', 'Wake the Puppet', 'The Price is Right',
+    'Golden Salvage', 'Lamia No. 13', 'Extermination', 'Demolition Duty', 'Searat Salvation',
+    'Apkallu Seizure', 'Lost and Found', 'Deserter', 'Desperately Seeking Cephalopods', "Bellerophon's Bliss",
+    'Nyzul Isle Investigation', 'Nyzul Isle Uncharted Area Survey',
+};
+local ASSAULT_AREAS = { { 1, 'Leujaoam' }, { 11, 'Mamool Ja' }, { 21, 'Lebros' }, { 31, 'Periqia' }, { 41, 'Ilrusi' }, { 51, 'Nyzul Isle' } };
 -- Automaton attachments: { item id, name, later (came after the 75 era) }
 local ATTACHMENTS = {
     { 8449, "strobe" }, { 8450, "tension_spring" }, { 8451, "inhibitor" },
@@ -2252,8 +2267,8 @@ local function numberBox(id, key, now, lo, hi, step, width, make)
     imgui.PopItemWidth();
 end
 
--- a list of things to open (warps, attachments): each with Open, and Open all
-local function openList(title, id, entries, verb, action)
+-- a list of things to open (warps, attachments): each with Open, and Open all (allWhich: what "all" sends, 'all' by default)
+local function openList(title, id, entries, verb, action, allWhich)
     local open = S.openLists[id];
     local got = 0;
     for _, e in ipairs(entries) do if e.on then got = got + 1; end end
@@ -2268,7 +2283,7 @@ local function openList(title, id, entries, verb, action)
         atRight(x0, w, buttonW(verb .. ' all'));
         if button(verb .. ' all##xifedit_all' .. id, op and 'pend' or 'ghost') then
             if op then unqueue(key); else
-                enqueue({ key = key, action = action .. ' all on', title = verb .. ' all ' .. title:lower() });
+                enqueue({ key = key, action = action .. ' ' .. (allWhich or 'all') .. ' on', title = verb .. ' all ' .. title:lower() });
             end
         end
     end
@@ -2278,7 +2293,7 @@ local function openList(title, id, entries, verb, action)
         local op = queued(key);
         local ex, ew = cursorX(), avail();
         txt('   ' .. e.name, e.on and C.text or C.muted);
-        if e.on then same(); tag(verb:lower() == 'unlock' and 'unlocked' or 'open', 'sub'); end
+        if e.on then same(); tag(({ unlock = 'unlocked', clear = 'cleared' })[verb:lower()] or 'open', 'sub'); end
         if op then same(); tag('pending', 'pend'); end
         if not e.on then
             atRight(ex, ew, buttonW(verb));
@@ -2419,6 +2434,18 @@ local function unlocksTab()
             end
         end
         openList('Attachments', 'attachment', ats, 'Unlock', 'attachment');
+
+        imgui.Spacing();
+        subheading('Assaults cleared');
+        wrapped('Your rank is the Wildcat Badge you hold (Key items). A Second Lieutenant or higher with every assault ' ..
+            'through Nyzul Isle Investigation cleared holds 4 assault tags.', C.muted);
+        for _, area in ipairs(ASSAULT_AREAS) do
+            local list = {};
+            for id = area[1], area[1] == 51 and #ASSAULTS or area[1] + 9 do
+                list[#list + 1] = { key = tostring(id), name = ASSAULTS[id], on = (u.as or {})[tostring(id)] == true };
+            end
+            openList(area[2], 'assault' .. area[1], list, 'Clear', 'assault', 'area' .. area[1]);
+        end
     end
 end
 
@@ -2429,7 +2456,7 @@ local DESKTOP_ONLY = {
     { 'Single merit upgrades', 'Set unspent merit points under Points & unlocks, then spend them at a moogle.' },
     { 'The delivery box, one row at a time, mailing gil, and repairing its numbering',
       'Collect all and mailing items work here (Bags, and Items & Gil).' },
-    { 'Closing warps and locking automaton attachments', 'They open here, but only the desktop app takes them back.' },
+    { 'Closing warps, locking automaton attachments and un-clearing assaults', 'They open here, but only the desktop app takes them back.' },
     { 'Taking back a quest that unlocked a job or support jobs', 'That would lock the job again.' },
     { 'Sending the character to its home point', 'For a character stuck where it can\'t move. Here, warp home the usual way.' },
     { 'Backups', 'The desktop app keeps one before every save, and puts them back. This window makes none: back up ' ..

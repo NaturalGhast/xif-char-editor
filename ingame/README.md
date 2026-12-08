@@ -12,7 +12,7 @@ The character editor as a window inside the game, for **XI: Forever Offline only
 - **Quests:** every quest log of the era, set to not started, active or complete (a quest that unlocks a job, support jobs or a level cap does that too).
 - **Nation & missions:** allegiance, the missions done in each log (with their titles and nation rank), and fame.
 - **Key items & titles:** give or take key items; earn titles and pick the one shown.
-- **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals for the staging points, Home Points, Survival Guides) and automaton attachments.
+- **Points & unlocks:** conquest points and the other point balances, unspent merit points, the Gobbiebag, Mog Sack and Mog Locker, and warps (outposts, runic portals for the staging points, Home Points, Survival Guides), automaton attachments and assaults cleared.
 - **Desktop app only:** a list of what the in-game editor can't do, inside the game itself (see [below](#what-only-the-desktop-app-does)).
 
 The window is laid out like the desktop app: tabs on the left, the tab in the middle, and **Pending changes** on the right. Edits wait there until you press Apply; then they go to the server one at a time, top to bottom. The server checks each one again before it changes anything, with the desktop app's rules, and an error stops the rest so you can fix it or take it off. When a change breaks a game rule that the desktop app lets you bypass (a second Rare item, a job unlocked without its quest...), it waits with a **Bypass** button. Level edits are refused in a fight and while your level is synced or restricted.
@@ -29,7 +29,7 @@ Some changes can't be made while the character is logged in, so the in-game edit
 | Levels of jobs other than the one you're on, and locking a job again | The server changes only the level of your current job. Change jobs at your Mog House to set another job's level in the game. |
 | Single merit upgrades | In the game, set unspent merit points under **Points & unlocks** and spend them at a moogle. |
 | The delivery box row by row (collecting or removing one delivery), mailing gil, repairing the box's numbering | In the game, **Collect all** (Bags) and mailing items (Items & Gil) work. |
-| Closing warps (outposts, runic portals, Home Points, Survival Guides) and locking automaton attachments | The game opens them only; taking them back is the app's. |
+| Closing warps (outposts, runic portals, Home Points, Survival Guides) locking automaton attachments, and un-clearing assaults | The game opens them only; taking them back is the app's. |
 | Setting a quest that unlocked a job or support jobs back to not done | That would lock the job again. |
 | Sending the character to its home point | It's for a character stuck where it can't move. In the game, warp home the usual way. |
 | Backups and restoring them | The app saves one before every Apply. The in-game editor makes no backups, so back up with the app (or the launcher) before big changes. |

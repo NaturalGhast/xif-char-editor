@@ -101,6 +101,18 @@ def survival_guides(scripts, zone_ids):
     return sorted(set(out))
 
 
+# ----------------------------------------------------------------- assaults
+def assaults(scripts, names=None, areas=()):
+    """[(mission id, name, area)] from enum/assault.lua (xi.assault.mission). The id is its flag in chars.assault."""
+    from .rules import pretty
+    out = []
+    for key, mid in enum_block(_read(os.path.join(scripts, "enum", "assault.lua")), "xi.assault.mission").items():
+        if 0 < mid < 128:
+            area = next((n for first, n in reversed(areas) if mid >= first), "")
+            out.append((mid, (names or {}).get(key) or pretty(key), area))
+    return sorted(out)
+
+
 # ----------------------------------------------------------------- automaton attachments
 def attachments(kit):
     """{item id: (name, came after the era)} from the launcher's own table (launcher_puppet.ATTACH). The bit an

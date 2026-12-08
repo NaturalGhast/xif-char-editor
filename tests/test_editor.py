@@ -370,6 +370,25 @@ class EditorTests(unittest.TestCase):
         self.svc.apply(self.char, [{"op": "attachment", "item": got[0], "on": False}])
         self.assertEqual(self.svc.state(self.char)["attachments"], got[1:])
 
+    def test_assaults(self):
+        cat = self.svc.catalog()
+        self.assertEqual(len(cat["assaults"]), 52)
+        self.assertEqual(cat["assaults"][28], {"id": 29, "name": "Operation: Black Pearl", "area": "Lebros"})
+        conn = self.svc.db.connect()
+        cur = conn.cursor()
+        cur.execute("UPDATE chars SET assault = ? WHERE charid = ?", (bytes([7, 0]) + bytes(128), self.char))
+        conn.commit()                                                     # holding the orders for assault 7
+        self.svc.apply(self.char, [{"op": "assault", "mission": "all", "on": True}])
+        self.assertEqual(self.svc.state(self.char)["assaults"], list(range(1, 53)))
+        r = self.svc.apply(self.char, [{"op": "assault", "mission": 33, "on": False}])
+        self.assertTrue(any("Saving Private Ryaaf" in l["text"] for l in r["log"]))
+        self.assertNotIn(33, self.svc.state(self.char)["assaults"])
+        cur.execute("SELECT assault FROM chars WHERE charid = ?", (self.char,))
+        blob = bytes(cur.fetchone()[0])
+        conn.close()
+        self.assertEqual((len(blob), blob[:2], blob[2 + 33], blob[2 + 52], blob[2 + 53]), (130, bytes([7, 0]), 0, 1, 0))
+        self.assertTrue(self.plan({"op": "assault", "mission": 53, "on": True})["errors"])
+
     def test_points_and_send_home(self):
         col = self.svc.catalog()["points"][0]["column"]
         self.svc.apply(self.char, [{"op": "set_points", "column": col, "amount": 5000}])

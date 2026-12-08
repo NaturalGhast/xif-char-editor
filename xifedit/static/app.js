@@ -113,6 +113,7 @@ function describe(r) {
     case "home_point": return `${r.on ? "Register" : "Unregister"} Home Point: ${r.point === "all" ? "all" : c.home_points.find((h) => h.id === r.point)?.name}`;
     case "survival_guide": return `${r.on ? "Register" : "Unregister"} Survival Guide: ${r.guide === "all" ? "all" : c.survival_guides.find((h) => h.id === r.guide)?.name}`;
     case "attachment": return `${r.on ? "Unlock" : "Lock"} attachment: ${r.item === "all" ? "all" : c.attachments.find((a) => a.id === r.item)?.name}`;
+    case "assault": return `Assault ${r.on ? "cleared" : "not cleared"}: ${r.mission === "all" ? "all" : c.assaults.find((a) => a.id === r.mission)?.name}`;
     case "set_points": return `${c.points.find((p) => p.column === r.column)?.name} → ${num(r.amount)}`;
     case "send_home": return "Send home (to the home point)";
     case "set_nation": return `Allegiance → ${c.nations[r.nation]}`;
@@ -177,6 +178,7 @@ function keyOf(r) {
     case "home_point": return "hp:" + r.point;
     case "survival_guide": return "sg:" + r.guide;
     case "attachment": return "at:" + r.item;
+    case "assault": return "as:" + r.mission;
     case "set_points": return "pt:" + r.column;
     case "set_missions": return "ms:" + r.log;
     case "set_merit": return "mr:" + r.merit;
@@ -193,7 +195,7 @@ function enqueue(r) {
   // everything in the delivery box replaces each delivery queued one by one (or a batch of them)
   if ((r.op === "delivery_collect_all" || r.op === "delivery_remove_all") && !r.slots)
     S.queue = S.queue.filter((x) => !["delivery_collect", "delivery_remove", "delivery_collect_all", "delivery_remove_all"].includes(x.op));
-  for (const [op, f] of [["home_point", "point"], ["survival_guide", "guide"], ["attachment", "item"]])
+  for (const [op, f] of [["home_point", "point"], ["survival_guide", "guide"], ["attachment", "item"], ["assault", "mission"]])
     if (r.op === op && r[f] === "all") S.queue = S.queue.filter((x) => x.op !== op || x === r);
   S.queue.push(r);
   queueChanged();
@@ -429,13 +431,16 @@ function render() {
 const queued = (pred) => S.queue.find(pred);
 
 // a card of on/off things (warps, attachments...): one request per item, or one "all" request
+// items with an "area" are listed under a heading per area
 function checklist(op, field, items, have, title, note, attr) {
   const all = queued((r) => r.op === op && r[field] === "all");
   const on = (id) => { const q = queued((r) => r.op === op && r[field] === id); return q ? q.on : all ? all.on : have.includes(id); };
   const n = items.filter((i) => on(i.id)).length;
+  const grid = (list) => `<div class="grid3">${list.map((i) => `<label><input type="checkbox" data-${attr}="${esc(i.id)}" ${on(i.id) ? "checked" : ""}> ${esc(i.name)}</label>`).join("")}</div>`;
+  const areas = [...new Set(items.map((i) => i.area).filter(Boolean))];
   return `<div class="card"><h3>${title} <span class="muted small">${n} of ${items.length}</span></h3>
     <div class="row"><button data-${attr}all="1">All</button><button data-${attr}all="0">None</button></div>
-    <div class="grid3">${items.map((i) => `<label><input type="checkbox" data-${attr}="${esc(i.id)}" ${on(i.id) ? "checked" : ""}> ${esc(i.name)}</label>`).join("")}</div>
+    ${areas.length ? areas.map((a) => `<h4>${esc(a)}</h4>${grid(items.filter((i) => i.area === a))}`).join("") : grid(items)}
     <p class="muted small">${note}</p></div>`;
 }
 function bindChecklist(p, op, field, have, attr, parse = (v) => v) {
@@ -670,6 +675,8 @@ const TABS = {
           <div class="row"><button data-rpall="1">All</button><button data-rpall="0">None</button></div>
           <div class="grid3">${F.runic_portals.map((o) => `<label><input type="checkbox" data-rp="${o.id}" ${rpOn(o.id) ? "checked" : ""}> ${esc(o.name)}</label>`).join("")}</div>
           <p class="muted small">The staging points the Runic Portal in Aht Urhgan Whitegate can take you to. A trip still needs what the game asks: assault orders, a Runic Portal Use Permit, or 200 Imperial Standing (free with the Captain badge).</p></div>` : ""}
+        ${F.toau && c.assaults.length ? checklist("assault", "mission", c.assaults, s.assaults, "Assaults cleared",
+          "Flags each assault as cleared, as finishing it does. A Second Lieutenant or higher who has cleared every assault up to Nyzul Isle Investigation can hold 4 assault tags. Mercenary rank is the Wildcat Badge you hold (Key Items tab); assault points are on the Items &amp; Points tab.", "as") : ""}
         ${checklist("home_point", "point", c.home_points, s.home_points, "Home Point warps",
           "Registered by touching each crystal. This world has the Home Point teleport switched on (a later addition to the game); warping still costs what the crystal asks.", "hp")}
         ${checklist("survival_guide", "guide", c.survival_guides, s.survival_guides, "Survival Guides",
@@ -712,6 +719,7 @@ const TABS = {
       bindChecklist(p, "home_point", "point", s.home_points, "hp", Number);
       bindChecklist(p, "survival_guide", "guide", s.survival_guides, "sg");
       bindChecklist(p, "attachment", "item", s.attachments, "at", Number);
+      bindChecklist(p, "assault", "mission", s.assaults, "as", Number);
     },
   },
 

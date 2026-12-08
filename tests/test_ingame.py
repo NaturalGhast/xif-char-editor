@@ -218,6 +218,11 @@ class ServerModuleTests(unittest.TestCase):
                 function p:getTeleport(t) return 0 end
                 function p:hasAttachment(i) return self.attach[i] == true end
                 function p:unlockAttachment(i) self.attach[i] = true end
+                p.assaultNow, p.assaultDone = 0, {}                  -- as the game: completing clears the order in hand
+                function p:getCurrentAssault() return self.assaultNow end
+                function p:addAssault(id) self.assaultNow = id end
+                function p:hasCompletedAssault(id) return self.assaultDone[id] == true end
+                function p:completeAssault(id) self.assaultNow = 0; self.assaultDone[id] = true end
                 local plainVar = p.getCharVar
                 function p:getCharVar(name) if self.vars[name] then return self.vars[name] end return plainVar(self, name) end
                 function p:setCharVar(name, v) self.vars[name] = v end
@@ -681,6 +686,23 @@ class ServerModuleTests(unittest.TestCase):
         self.assertIn("xifedit:at|8449", said)
         self.assertIn("xifedit:hp|33", said)
         self.assertEqual(said[-1], "xifedit:end|query")
+
+    def test_assaults_clear_but_keep_the_order_in_hand(self):
+        self.lua.execute("xi.settings.main.ENABLE_TOAU = 1")
+        p = self.player()
+        p.assaultNow = 12                                                  # holding Preemptive Strike's orders
+        self.assertEqual(self.run_cmd("assault 1 on", player=p)[0], "xifedit:done|Assault cleared: Leujaoam Cleansing.")
+        self.assertEqual(p.assaultNow, 12)
+        said = self.run_cmd("assault area11 on", player=p)[0]
+        self.assertEqual(said, "xifedit:done|Assaults cleared: all 10.")
+        self.assertEqual([i for i in range(1, 53) if p.assaultDone[i]], [1] + list(range(11, 21)))
+        self.assertEqual(p.assaultNow, 12)                                 # its own order cleared too, still held
+        self.assertEqual(self.run_cmd("assault area51 on", player=p)[0],
+                         "xifedit:done|Assaults cleared: Nyzul Isle Investigation, Nyzul Isle Uncharted Area Survey.")
+        self.assertEqual(self.run_cmd("assault 1 on", player=p)[0], "xifedit:done|Already cleared: nothing to do.")
+        self.assertIn("Use the desktop app", self.joined(self.run_cmd("assault 1 off", player=p)))
+        self.assertTrue(self.run_cmd("assault 53 on", player=p)[0].startswith("xifedit:error|There is no assault 53"))
+        self.assertIn("xifedit:as|1,11,12,13,14,15,16,17,18,19,20,51,52", self.run_cmd("query unlocks", player=p))
 
     def test_delivery_send_and_collect_all(self):
         self.lua.execute("""

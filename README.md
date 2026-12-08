@@ -57,7 +57,7 @@ To undo, restore a backup from the **Backups** tab, or from the launcher's Co-op
 |---|---|
 | Identity | Name, race and gender, face (picked from the character creation portraits), size. Allegiance (nation). Send the character back to its home point. |
 | Jobs | Level of every job, unlocking and locking jobs, main and support job. |
-| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals (staging points), Home Point and Survival Guide warps, automaton attachments. |
+| Feature Unlocks | Level cap and Limit Breaks, support jobs, Gobbiebag, Mog Locker, Mog Sack, Mog House exits, outpost warps, runic portals (staging points), Home Point and Survival Guide warps, automaton attachments, assaults cleared. |
 | Spells | Single spells, or every spell the levels allow, for all jobs or for one job. |
 | Skills | Combat and magic skills up to what the character's jobs allow, one by one or all at once. Quest weapon skills. Craft levels and guild ranks. |
 | Missions | How far the nation's story, Rise of the Zilart and Treasures of Aht Urhgan are done, with the nation rank, titles and key items they give. |
