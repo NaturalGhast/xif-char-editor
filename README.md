@@ -12,6 +12,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.6:** the Feature Unlocks tab has an **Assaults cleared** list: all 52 assaults by area, ticked as cleared as finishing them does, without touching the orders you hold. The in-game window clears them too, one at a time or a whole area at once; taking one back stays the desktop app's. Update the add-on on the app's In-game add-on tab, then restart the world.
+
 **New in 2.0.5:** the runic portals on the Feature Unlocks tab (and in the game) are now also called what most players know them as: the staging points. Their note lists every way the game lets you make the trip, 200 Imperial Standing included.
 
 **New in 2.0.4:** the app finds your XI Forever Offline folder when the launcher's setup put the game server in a folder of its own (config.json's `server_dir`). If a folder is refused, the message says what is missing. Picking the folder around it (an unzipped "XI Forever Offline" inside one of the same name) works too.
