@@ -435,8 +435,10 @@ class EditorTests(unittest.TestCase):
         self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 1}])     # through 1: the package, for 2
         self.assertIn(pack, held())
         self.assertNotIn(psc, held())
-        self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 5}])
+        done = self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 5}])
         self.assertIn(psc, held())
+        self.assertNotIn(pack, held())                     # held, then used up by Immortal Sentries: it would shut the portals
+        self.assertIn("Key item 'Supplies Package' taken away (Immortal Sentries uses it up).", str(done))
         self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 0}, {"op": "key_item", "ki": pack, "on": False},
                                    {"op": "key_item", "ki": psc, "on": False}, {"op": "key_item", "ki": pfc, "on": True}])
         self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 5}])

@@ -1158,6 +1158,16 @@ class Editor:
                 if name in taken or (badge and name.endswith("_WILDCAT_BADGE")):
                     continue                 # a later badge already stands for the mercenary rank
                 self._ki(name, True, f" ({m['name']})")
+        # and what they used up goes, as finishing them takes it (else ToA's Supplies Package past Immortal Sentries
+        # keeps every staging point's portal shut, with no one left to hand it to)
+        last = {}
+        for m in steps[:done]:
+            last.update({n: m for n in m["gives"]})
+            last.update({n: m for n in m["takes"]})
+        for m in now_done:
+            for name in m["takes"]:
+                if last.get(name) is m:
+                    self._ki(name, False, f" ({m['name']} uses it up)")
         if any(m["gives"] for m in changed if m not in now_done):
             self.warn("Key items from the missions marked not done are not taken back: take the ones you don't want "
                       "in Key Items.")

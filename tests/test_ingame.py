@@ -564,6 +564,9 @@ class ServerModuleTests(unittest.TestCase):
         said = self.joined(self.run_cmd("missions 0 1", player=p))
         self.assertIn("Key item 'Supplies Package' given (Smash the Orcish Scouts).", said)
         self.assertTrue(p.kis[1001] and p.kis[780] is None)
+        said = self.joined(self.run_cmd("missions 0 2", player=p))         # held, then used up by the next one
+        self.assertIn("Key item 'Supplies Package' taken away (Bat Hunt uses it up).", said)
+        self.assertTrue(p.kis[1001] is None and p.kis[780])
         p = self.player()
         self.run_cmd("missions 0 2", player=p)
         self.assertEqual((p.kis[1001], p.kis[780], p.kis[1002]), (None, True, True))

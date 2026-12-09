@@ -2096,6 +2096,25 @@ function edits.missions(player, logWord, doneWord)
         end
     end
 
+    -- and what they used up goes, as finishing them takes it (else ToA's Supplies Package past Immortal Sentries
+    -- keeps every staging point's portal shut, with no one left to hand it to)
+    local last = {}
+    for i = 1, done do
+        local k = kis[steps[i].enum] or { {}, {} }
+        for _, name in ipairs(k[1]) do last[name] = steps[i] end
+        for _, name in ipairs(k[2]) do last[name] = steps[i] end
+    end
+
+    for _, st in ipairs(nowDone) do
+        for _, name in ipairs((kis[st.enum] or { {}, {} })[2]) do
+            local ki = xi.keyItem and xi.keyItem[name]
+            if ki and last[name] == st and player:hasKeyItem(ki) then
+                player:delKeyItem(ki)
+                auto[#auto + 1] = "Key item '" .. pretty(name:lower()) .. "' taken away (" .. st.name .. ' uses it up).'
+            end
+        end
+    end
+
     if undoneGave then
         auto[#auto + 1] = 'Key items from the missions marked not done are not taken back.'
     end

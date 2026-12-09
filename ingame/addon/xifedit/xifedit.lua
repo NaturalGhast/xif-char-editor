@@ -2408,6 +2408,8 @@ local function unlocksTab()
             runic[#runic + 1] = { key = tostring(n), name = name, on = bit.band(ft.runic or 0, bit.lshift(1, n)) ~= 0 };
         end
         openList('Runic portals (staging points)', 'runic', runic, 'Open', 'runic');
+        wrapped('Their portals back stay shut before Immortal Sentries and while you hold the Supplies Package: hand ' ..
+            'it to the Immortal by the portal (none at Nyzul Isle).', C.muted);
     end
     local hps = {};
     for _, hp in ipairs(HOME_POINTS) do
