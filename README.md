@@ -16,6 +16,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.7:** the Skills tab has the automaton's skills (Melee, Archery, Magic), as Puppetmaster's: up to what the best frame and head allow at its level. Clear and Apply stay in view under a long list of changes. A mission jump past Immortal Sentries takes away the Supplies Package, which kept every staging point's portal back to Whitegate shut. Update the add-on on the app's In-game add-on tab, then restart the world.
+
 **New in 2.0.6:** the Feature Unlocks tab has an **Assaults cleared** list: all 52 assaults by area, ticked as cleared as finishing them does, without touching the orders you hold. The in-game window clears them too, one at a time or a whole area at once; taking one back stays the desktop app's. Update the add-on on the app's In-game add-on tab, then restart the world.
 
 **New in 2.0.5:** the runic portals on the Feature Unlocks tab (and in the game) are now also called what most players know them as: the staging points. Their note lists every way the game lets you make the trip, 200 Imperial Standing included.
