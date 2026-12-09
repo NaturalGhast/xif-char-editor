@@ -2,6 +2,10 @@
 
 By **NaturalGhast**
 
+<!-- web-only -->
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/naturalghast)
+<!-- /web-only -->
+
 A character editor for [XI: Forever Offline](https://github.com/Hurami89/xi-forever-offline).
 
 Level jobs, unlock features, learn spells and weapon skills, raise skills and crafts, move through missions, spend merits, and give items, gil and points. You can also set fame and quests, or rename a character and change their looks. Every change follows the game's own rules, so the character loads and plays normally afterwards.
@@ -227,6 +231,13 @@ The in-game editor's tests need no database: they run its Lua files in LuaJIT th
 - `xifedit\desktop.py`, `run_app.py`: the desktop window, on a free port whose token only that window knows.
 - `packaging\`: the PyInstaller recipe and build script.
 - `tests\`: the tests.
+
+<!-- web-only -->
+## Support
+
+The XI Forever Character Editor is free and always will be. If it's saved you some time and you'd like to
+support its development, you can buy me a coffee on [Ko-fi](https://ko-fi.com/naturalghast).
+<!-- /web-only -->
 
 ## License
 
