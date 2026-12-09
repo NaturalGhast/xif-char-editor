@@ -1260,11 +1260,12 @@ end
 
 -- ---------------------------------------------------------------------------------------------- skills
 -- Combat and magic skills: the most one can hold is the best cap of the character's jobs at their levels (skill
--- gained on one job stays), as the server works it out. Lowering is always allowed. The automaton's skills and
--- chocobo digging are left out, as in the desktop editor.
+-- gained on one job stays), as the server works it out. Lowering is always allowed. Chocobo digging is left out, as
+-- in the desktop editor. The automaton's skills (auto) are Puppetmaster's: see automatonCap.
 local SKILLS = { { 1, 'Hand-to-Hand' }, { 2, 'Dagger' }, { 3, 'Sword' }, { 4, 'Great Sword' }, { 5, 'Axe' },
     { 6, 'Great Axe' }, { 7, 'Scythe' }, { 8, 'Polearm' }, { 9, 'Katana' }, { 10, 'Great Katana' }, { 11, 'Club' },
-    { 12, 'Staff' }, { 25, 'Archery' }, { 26, 'Marksmanship' }, { 27, 'Throwing' }, { 28, 'Guard' }, { 29, 'Evasion' },
+    { 12, 'Staff' }, { 22, 'Automaton Melee', auto = true }, { 23, 'Automaton Archery', auto = true },
+    { 24, 'Automaton Magic', auto = true }, { 25, 'Archery' }, { 26, 'Marksmanship' }, { 27, 'Throwing' }, { 28, 'Guard' }, { 29, 'Evasion' },
     { 30, 'Shield' }, { 31, 'Parry' }, { 32, 'Divine Magic' }, { 33, 'Healing Magic' }, { 34, 'Enhancing Magic' },
     { 35, 'Enfeebling Magic' }, { 36, 'Elemental Magic' }, { 37, 'Dark Magic' }, { 38, 'Summoning Magic' },
     { 39, 'Ninjutsu' }, { 40, 'Singing' }, { 41, 'String Instrument' }, { 42, 'Wind Instrument' },
@@ -1275,11 +1276,71 @@ local function maxSkill(player, level, job, id)
     return ok and tonumber(cap) or 0
 end
 
+-- The automaton's skills are kept on its Puppetmaster. In use they stop at the cap of the frame and head it wears
+-- (puppetutils getSkillCap); a skill-up raises them to that cap, so the most one can hold is the best frame and
+-- head's: the best frame rank in xi.pets.automaton.skillCaps, bettered by the best head bonus.
+local PUP = 18
+local function automatonRank(id)
+    local caps = xi.pets and xi.pets.automaton and xi.pets.automaton.skillCaps
+    local best, bonus = nil, 0
+    for _, frame in pairs(caps and caps.frames or {}) do
+        local r = tonumber(frame[id])
+        if r and r > 0 and (best == nil or r < best) then
+            best = r
+        end
+    end
+
+    for _, head in pairs(caps and caps.heads or {}) do
+        local b = tonumber(head[id])
+        if b and b < bonus then
+            bonus = b
+        end
+    end
+
+    return best and math.max(1, best + bonus)
+end
+
+-- No Lua call gives a rank's cap, so a job's skill of that rank stands in: the n-th best of the distinct caps at the
+-- top level is rank n's (A+ 1, A 2 ...).
+local rankRefs = nil
+local function automatonCap(player, id, level)
+    local rank = automatonRank(id)
+    if not rank or level < 1 then
+        return 0
+    end
+
+    if not rankRefs then
+        local seen = {}
+        rankRefs = {}
+        for _, sk in ipairs(SKILLS) do
+            for job = 1, #JOBS do
+                local cap = not sk.auto and maxSkill(player, maxLevel(), job, sk[1]) or 0
+                if cap > 0 and not seen[cap] then
+                    seen[cap] = true
+                    rankRefs[#rankRefs + 1] = { cap = cap, job = job, id = sk[1] }
+                end
+            end
+        end
+
+        table.sort(rankRefs, function(a, b) return a.cap > b.cap end)
+    end
+
+    local ref = rankRefs[rank]
+    return ref and maxSkill(player, level, ref.job, ref.id) or 0
+end
+m.automatonCap = automatonCap -- (for the tests)
+
 -- the skills some job of the era has
 local function eraSkills(player)
     local out = {}
     for _, sk in ipairs(SKILLS) do
-        for job = 1, #JOBS do
+        if sk.auto then
+            if jobInEra(PUP) and automatonCap(player, sk[1], maxLevel()) > 0 then
+                out[#out + 1] = sk
+            end
+        end
+
+        for job = 1, sk.auto and 0 or #JOBS do
             if jobInEra(job) and maxSkill(player, maxLevel(), job, sk[1]) > 0 then
                 out[#out + 1] = sk
                 break
@@ -1298,7 +1359,8 @@ end
 local function skillCap(player, id, jobs)
     local best, by = 0, nil
     for _, job in ipairs(jobs) do
-        local cap = maxSkill(player, player:getJobLevel(job) or 0, job, id)
+        local cap = (id >= 22 and id <= 24) and (job == PUP and automatonCap(player, id, player:getJobLevel(job) or 0) or 0) or
+            maxSkill(player, player:getJobLevel(job) or 0, job, id)
         if cap > best then
             best, by = cap, job
         end

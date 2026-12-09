@@ -298,6 +298,17 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(r.skill_cap("dagger", 6, 75), 269)                # THF A in the era (A+ only from 2014)
         self.assertEqual(r.skill_cap("katana", 1, 75), 0)                  # WAR has no katana
         self.assertNotIn("geomancy", [k for _i, k, _n in r.era_skills()])  # no GEO in the era
+        # the automaton's skills: Puppetmaster's, up to the best frame and head (A+), nobody else's
+        self.assertEqual([k for i, k, _n in r.era_skills() if 22 <= i <= 24],
+                         ["automaton_melee", "automaton_ranged", "automaton_magic"])
+        self.assertEqual(r.skill_cap("automaton_ranged", 18, 75), 276)
+        self.assertEqual(r.skill_cap("automaton_ranged", 1, 75), 0)
+        p = self.plan({"op": "set_skill", "skill": "automaton_melee", "level": 276}, {"op": "set_level", "job": "WAR", "level": 30},
+                      {"op": "set_level", "job": "PUP", "level": 75})
+        self.assertEqual(p["errors"], [])
+        p = self.plan({"op": "set_skill", "skill": "automaton_melee", "level": 277}, {"op": "set_level", "job": "WAR", "level": 30},
+                      {"op": "set_level", "job": "PUP", "level": 75})
+        self.assertTrue(p["errors"])
         p = self.plan({"op": "set_skill", "skill": "sword", "level": 276})
         self.assertTrue(p["errors"])                                       # no job high enough yet
         p = self.plan({"op": "set_skill", "skill": "sword", "level": 276}, {"op": "set_level", "job": "WAR", "level": 30},

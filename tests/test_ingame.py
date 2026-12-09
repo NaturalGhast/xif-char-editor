@@ -510,6 +510,27 @@ class ServerModuleTests(unittest.TestCase):
         said = self.run_cmd("skills all", player=p)
         self.assertEqual(said[0], "xifedit:done|Raised 4 skills to the cap of every unlocked job: Sword 36, Staff 111, Elemental Magic 111, Dark Magic 74.")
 
+    def test_automaton_skills_to_the_best_frame_and_head(self):
+        """Puppetmaster's: the best frame's rank bettered by the best head's bonus, its cap taken from a job's skill of
+        that rank (here rank 1 is 3 a level, rank 2 is 2 a level)."""
+        self.lua.execute("""
+            xi.settings.main.ENABLE_TOAU = 1
+            xi.pets = { automaton = { skillCaps = {
+                frames = { [1] = { [22] = 2, [23] = 4 }, [2] = { [23] = 3 } },
+                heads = { [1] = { [23] = -2 } } } } }
+        """)
+        p = self.player()
+        self.assertTrue(self.run_cmd("skill 22 10", player=p)[0].startswith("xifedit:error|No job of yours has Automaton Melee"))
+        p.unlocked[18] = True
+        p.levels[18] = 40
+        said = self.run_cmd("skill 22 81", player=p)
+        self.assertEqual(said[0], "xifedit:error|Automaton Melee goes up to 80 for you (PUP 40 is your best job for it). Raise a job for more.")
+        said = self.run_cmd("skills PUP", player=p)
+        self.assertIn("Automaton Melee 80", said[0])
+        self.assertIn("Automaton Archery 120", said[0])                    # frame 3, head -2: rank 1
+        self.assertNotIn("Automaton Magic", said[0])                       # no frame has it
+        self.assertEqual((p.skills[22], p.skills[23]), (800, 1200))
+
     def test_crafts_with_their_rank_and_shared_levels(self):
         p = self.player()
         self.assertEqual(self.run_cmd("craft 50 65", player=p)[0], "xifedit:done|Smithing 0 (Amateur) -> 65 (Craftsman).")
