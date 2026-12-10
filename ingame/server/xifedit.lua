@@ -21,7 +21,7 @@ require('modules/module_utils')
 
 local m = {} -- (a plain table: this file overrides nothing)
 
-local VERSION = '2.0.7'
+local VERSION = '2.0.8'
 local PREFIX = 'xifedit:'
 local COOP_CONFIG = 'modules/custom/lua/coop_config.lua'     -- written by the launcher at every PLAY
 
