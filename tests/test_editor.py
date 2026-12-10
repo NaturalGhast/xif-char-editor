@@ -457,6 +457,30 @@ class EditorTests(unittest.TestCase):
         self.assertNotIn(pack, held())                                              # used up within the jump
         self.svc.apply(self.char, [{"op": "set_missions", "log": 4, "done": 0}, {"op": "key_item", "ki": pfc, "on": False}])
 
+    def test_cop_jump_moves_the_current_mission(self):
+        """Chains of Promathia keeps no flags: done is below the current mission, so a jump sets only that (0 when
+        none is begun, The Last Verse once the story is done), with the titles and key items as for the others."""
+        cat = next(l for l in self.svc.catalog()["mission_logs"] if l["id"] == 6)
+        self.assertEqual((cat["missions"][0]["number"], cat["missions"][1]["name"], cat["missions"][-1]["name"]),
+                         ("1-0", "The Rites of Life", "Dawn"))
+        ki = self.svc.rules.key_items
+        amulet = ki["MYSTERIOUS_AMULET"]
+        held = lambda: set(self.svc.state(self.char)["key_items"])
+        before = self.svc.state(self.char)["missions"][6]["done"]
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 6, "done": 0}, {"op": "key_item", "ki": amulet, "on": False}])
+        done = self.svc.apply(self.char, [{"op": "set_missions", "log": 6, "done": 4}])     # through 1-3 The Mothercrystals
+        st = self.svc.state(self.char)["missions"][6]
+        self.assertEqual((st["done"], st["current"]), (4, "2-1 An Invitation West"))
+        self.assertIn(amulet, held())
+        self.assertIn("Current mission: 2-1 An Invitation West.", str(done))
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 6, "done": len(cat["missions"])}])
+        st = self.svc.state(self.char)["missions"][6]
+        self.assertEqual((st["done"], st["current"]), (len(cat["missions"]), None))
+        self.assertNotIn(amulet, held())                                         # 3-5 uses it up
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 6, "done": 0}])
+        self.assertEqual(self.svc.state(self.char)["missions"][6]["done"], 0)
+        self.svc.apply(self.char, [{"op": "set_missions", "log": 6, "done": before}])
+
     def test_merit_caps(self):
         cat = next(c for c in self.svc.catalog()["merit_categories"] if not c["job"] and len(c["merits"]) > 1)
         m = cat["merits"][0]

@@ -1892,6 +1892,44 @@ local MISSIONS = {
             { "48", "ETERNAL_MERCENARY", "Eternal Mercenary" },
         },
     },
+    [6] = { area = 'cop', name = "Chains of Promathia", era = "COP", cop = true,
+        steps = {
+            { "1-0", "ANCIENT_FLAMES_BECKON", "Ancient Flames Beckon" },
+            { "1-1", "THE_RITES_OF_LIFE", "The Rites of Life" },
+            { "1-2", "BELOW_THE_ARKS", "Below the Arks" },
+            { "1-3", "THE_MOTHERCRYSTALS", "The Mothercrystals", nil, "ANCIENT_FLAME_FOLLOWER" },
+            { "2-1", "AN_INVITATION_WEST", "An Invitation West", nil, "DEAD_BODY" },
+            { "2-2", "THE_LOST_CITY", "The Lost City" },
+            { "2-3", "DISTANT_BELIEFS", "Distant Beliefs" },
+            { "2-4", "AN_ETERNAL_MELODY", "An Eternal Melody" },
+            { "2-5", "ANCIENT_VOWS", "Ancient Vows" },
+            { "3-1", "THE_CALL_OF_THE_WYRMKING", "The Call of the Wyrmking" },
+            { "3-2", "A_VESSEL_WITHOUT_A_CAPTAIN", "A Vessel Without a Captain" },
+            { "3-3", "THE_ROAD_FORKS", "The Road Forks" },
+            { "3-4", "TENDING_AGED_WOUNDS", "Tending Aged Wounds" },
+            { "3-5", "DARKNESS_NAMED", "Darkness Named" },
+            { "4-1", "SHELTERING_DOUBT", "Sheltering Doubt" },
+            { "4-2", "THE_SAVAGE", "The Savage", nil, "NAGMOLADAS_UNDERLING" },
+            { "4-3", "THE_SECRETS_OF_WORSHIP", "The Secrets of Worship" },
+            { "4-4", "SLANDEROUS_UTTERINGS", "Slanderous Utterings", nil, "THE_LOST_ONE" },
+            { "5-1", "THE_ENDURING_TUMULT_OF_WAR", "The Enduring Tumult of War" },
+            { "5-2", "DESIRES_OF_EMPTINESS", "Desires of Emptiness" },
+            { "5-3", "THREE_PATHS", "Three Paths", nil, "TREADER_OF_AN_ICY_PAST" },
+            { "6-1", "FOR_WHOM_THE_VERSE_IS_SUNG", "For Whom the Verse is Sung" },
+            { "6-2", "A_PLACE_TO_RETURN", "A Place to Return" },
+            { "6-3", "MORE_QUESTIONS_THAN_ANSWERS", "More Questions than Answers" },
+            { "6-4", "ONE_TO_BE_FEARED", "One to be Feared" },
+            { "7-1", "CHAINS_AND_BONDS", "Chains and Bonds" },
+            { "7-2", "FLAMES_IN_THE_DARKNESS", "Flames in the Darkness", nil, "ESHANTARLS_COMRADE_IN_ARMS" },
+            { "7-3", "FIRE_IN_THE_EYES_OF_MEN", "Fire in the Eyes of Men", nil, "PRISHES_BUDDY" },
+            { "7-4", "CALM_BEFORE_THE_STORM", "Calm Before the Storm" },
+            { "7-5", "THE_WARRIORS_PATH", "The Warriors Path", nil, "SEEKER_OF_THE_LIGHT" },
+            { "8-1", "GARDEN_OF_ANTIQUITY", "Garden of Antiquity" },
+            { "8-2", "A_FATE_DECIDED", "A Fate Decided" },
+            { "8-3", "WHEN_ANGELS_FALL", "When Angels Fall" },
+            { "8-4", "DAWN", "Dawn" },
+        },
+    },
 }
 
 -- [log][mission] = { the key items its script hands out, the ones it takes back }: read the way the world's own
@@ -2042,6 +2080,20 @@ local MISSION_KEY_ITEMS = {
         FANGS_OF_THE_LION = { { 'MYTHRIL_MIRROR' }, {} },
         NASHMEIRAS_PLEA = { { 'MYTHRIL_MIRROR' }, {} },
     },
+    [6] = {
+        THE_RITES_OF_LIFE = { { 'MYSTERIOUS_AMULET' }, {} },
+        AN_INVITATION_WEST = { {}, { 'MYSTERIOUS_AMULET' } },
+        AN_ETERNAL_MELODY = { { 'MYSTERIOUS_AMULET' }, {} },
+        THE_ROAD_FORKS = { { 'CRACKED_MIMEO_MIRROR', 'MIMEO_JEWEL', 'MIMEO_FEATHER', 'SECOND_MIMEO_FEATHER', 'THIRD_MIMEO_FEATHER' }, { 'MIMEO_JEWEL', 'CRACKED_MIMEO_MIRROR', 'MIMEO_FEATHER', 'SECOND_MIMEO_FEATHER', 'THIRD_MIMEO_FEATHER' } },
+        DARKNESS_NAMED = { { 'PSOXJA_PASS' }, { 'MYSTERIOUS_AMULET' } },
+        THE_SECRETS_OF_WORSHIP = { { 'RELIQUIARIUM_KEY' }, {} },
+        THE_ENDURING_TUMULT_OF_WAR = { { 'MYSTERIOUS_AMULET_DRAINED', 'LIGHT_OF_VAHZL' }, {} },
+        THREE_PATHS = { { 'ENVELOPE_FROM_MONBERAUX', 'DELKFUTT_RECOGNITION_DEVICE' }, {} },
+        CALM_BEFORE_THE_STORM = { { 'VESSEL_OF_LIGHT', 'LETTERS_FROM_ULMIA_AND_PRISHE' }, {} },
+        THE_WARRIORS_PATH = { { 'LIGHT_OF_ALTAIEU' }, { 'MYSTERIOUS_AMULET_DRAINED' } },
+        WHEN_ANGELS_FALL = { { 'BRAND_OF_DAWN', 'BRAND_OF_TWILIGHT', 'MYSTERIOUS_AMULET_PRISHE' }, { 'MYSTERIOUS_AMULET_PRISHE' } },
+        DAWN = { { 'TEAR_OF_ALTANA' }, {} },
+    },
 }
 m.missionKeyItems = MISSION_KEY_ITEMS -- (for the tests)
 
@@ -2105,8 +2157,10 @@ function edits.missions(player, logWord, doneWord)
     for i = 1, done do
         local st = steps[i]
         if not player:hasCompletedMission(log, st.id) then
-            player:addMission(log, st.id)       -- the game completes only the current mission
-            player:completeMission(log, st.id)
+            if not m.cop then                   -- CoP's follow its current mission, set below
+                player:addMission(log, st.id)   -- the game completes only the current mission
+                player:completeMission(log, st.id)
+            end
             clearVars(player, string.format('Mission[%d][%d]', log, st.id))
             changed = changed + 1
             nowDone[#nowDone + 1] = st
@@ -2114,7 +2168,24 @@ function edits.missions(player, logWord, doneWord)
     end
 
     local cur = player:getCurrentMission(log)
-    if log <= 2 then
+    if m.cop then
+        -- Chains of Promathia keeps no flags: the server counts every mission below the current one as done. 0 is
+        -- not begun (Ancient Flames Beckon starts at Lower Delkfutt's Tower); the story ends on The Last Verse.
+        local target = done == 0 and 0 or done == #steps and ids.THE_LAST_VERSE or steps[done + 1].id
+        if target and cur ~= target then
+            if cur ~= 0 then
+                player:delMission(log, cur)
+            end
+
+            if target ~= 0 then
+                player:addMission(log, target)
+            end
+
+            changed = math.max(changed, 1)
+            auto[#auto + 1] = done == #steps and 'Current mission: none, the story is done.' or
+                'Current mission: ' .. steps[done + 1].number .. ' ' .. steps[done + 1].name .. '.'
+        end
+    elseif log <= 2 then
         if cur ~= MISSION_NONE and not player:hasCompletedMission(log, cur) then
             player:delMission(log, cur)
             auto[#auto + 1] = 'No nation mission under way: take the next one from a gate guard.'

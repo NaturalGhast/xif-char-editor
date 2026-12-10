@@ -1881,7 +1881,13 @@ end
 local NATION_NAMES = { [0] = "San d'Oria", [1] = 'Bastok', [2] = 'Windurst' };
 local FAME_AREAS = { { 'sandoria', "San d'Oria" }, { 'bastok', 'Bastok' }, { 'windurst', 'Windurst' }, { 'norg', 'Norg' } };
 local MISSION_LOGS = { { 0, "San d'Oria" }, { 1, 'Bastok' }, { 2, 'Windurst' }, { 3, 'Rise of the Zilart', 'ROTZ' },
-    { 4, 'Treasures of Aht Urhgan', 'TOAU' } };
+    { 4, 'Treasures of Aht Urhgan', 'TOAU' }, { 6, 'Chains of Promathia', 'COP' } };
+local function missionLogName(log)
+    for _, l in ipairs(MISSION_LOGS) do
+        if l[1] == log then return l[2]; end
+    end
+    return 'Mission log ' .. tostring(log);
+end
 
 local function missionsTab()
     local n = S.nation;
@@ -1959,7 +1965,8 @@ local function missionsTab()
     end
     wrapped('"Done through" flags the missions before it done and the ones after it not done, as in the desktop app; ' ..
         "a nation's rank, the titles and the key items the missions hand out come with them (not the ones a done " ..
-        'mission uses up). Missions marked not done keep their key items.', C.muted);
+        'mission uses up). Missions marked not done keep their key items. Chains of Promathia counts every mission ' ..
+        'before the current one as done, so only its current mission moves.', C.muted);
     local steps = S.q[key];
     if steps == nil then txt('Asking the server...', C.muted); return; end
     local mk = 'missions:' .. log;
@@ -1969,7 +1976,7 @@ local function missionsTab()
     atRight(x0, w, buttonW('Done through here'));
     if button('Done through here##xifedit_m' .. log .. '_0', (op and op.value == 0) and 'pend' or 'ghost') then
         if op and op.value == 0 then unqueue(mk); else
-            enqueue({ key = mk, value = 0, action = 'missions ' .. log .. ' 0', title = 'No ' .. MISSION_LOGS[log + 1][2] .. ' missions done' });
+            enqueue({ key = mk, value = 0, action = 'missions ' .. log .. ' 0', title = 'No ' .. missionLogName(log) .. ' missions done' });
         end
     end
     imgui.Separator();
@@ -1983,7 +1990,7 @@ local function missionsTab()
         if button('Done through here##xifedit_m' .. log .. '_' .. i, (op and op.value == i) and 'pend' or 'ghost') then
             if op and op.value == i then unqueue(mk); else
                 enqueue({ key = mk, value = i, action = 'missions ' .. log .. ' ' .. i,
-                          title = MISSION_LOGS[log + 1][2] .. ' missions done through ' .. st.number .. ' ' .. st.name });
+                          title = missionLogName(log) .. ' missions done through ' .. st.number .. ' ' .. st.name });
             end
         end
         imgui.Separator();

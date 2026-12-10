@@ -192,8 +192,11 @@ class ServerModuleTests(unittest.TestCase):
                 local del = p.delQuest
                 function p:delQuest(log, id) del(self, log, id); self.questsActive[log .. ':' .. id] = nil end
                 function p:clearVarsWithPrefix(prefix) self.cleared[#self.cleared + 1] = prefix end
-                function p:getCurrentMission(log) return self.current[log] or 65535 end
-                function p:hasCompletedMission(log, id) return self.missionDone[log .. ':' .. id] == true end
+                function p:getCurrentMission(log) return self.current[log] or (log == 6 and 0 or 65535) end
+                function p:hasCompletedMission(log, id)                -- as the game: CoP's are below the current one
+                    if log == 6 then return id < (self.current[6] or 0) end
+                    return self.missionDone[log .. ':' .. id] == true
+                end
                 function p:addMission(log, id) self.current[log] = id end
                 function p:completeMission(log, id)
                     if self.current[log] ~= id then return end       -- as the game: only the current mission
@@ -604,12 +607,38 @@ class ServerModuleTests(unittest.TestCase):
         from xifedit import gamedata as G
         reading = G.missions(KIT_SCRIPTS)
         table = self.module.missionKeyItems
-        for log in (0, 1, 2, 3, 4):
+        for log in (0, 1, 2, 3, 4, 6):
             ours = {e: (list(v[1].values()), list(v[2].values())) for e, v in table[log].items()}
             want = {m["enum"]: (m["gives"], m["takes"]) for m in reading[log] if m["gives"] or m["takes"]}
             self.assertEqual({e: ours[e] for e in ours}, {e: want[e] for e in ours}, log)
             if log == 4:
                 self.assertEqual(ours["IMMORTAL_SENTRIES"], (["PSC_WILDCAT_BADGE"], ["SUPPLIES_PACKAGE"]))
+
+    def test_cop_moves_only_its_current_mission(self):
+        """Chains of Promathia keeps no flags: a jump sets the current mission (0 none begun, The Last Verse when the
+        story is done), and what the done missions give and use up goes with it."""
+        self.lua.execute("""
+            xi.settings.main.ENABLE_COP = 1
+            xi.mission.id.cop = { ANCIENT_FLAMES_BECKON = 101, THE_RITES_OF_LIFE = 110, BELOW_THE_ARKS = 118,
+                THE_MOTHERCRYSTALS = 128, AN_INVITATION_WEST = 138, THE_LAST_VERSE = 850 }
+            xi.keyItem.MYSTERIOUS_AMULET = 1500
+            xi.title.ANCIENT_FLAME_FOLLOWER = 301
+        """)
+        self.module.missionKeyItems[6].AN_INVITATION_WEST = self.lua.eval("{ {}, { 'MYSTERIOUS_AMULET' } }")
+        p = self.player()
+        said = self.joined(self.run_cmd("missions 6 2", player=p))         # through 1-1 The Rites of Life
+        self.assertIn("Current mission: 1-2 Below the Arks.", said)
+        self.assertIn("Key item 'Mysterious Amulet' given (The Rites of Life).", said)
+        self.assertEqual((p.current[6], p.kis[1500]), (118, True))
+        said = self.joined(self.run_cmd("missions 6 5", player=p))         # all five of this world: the story is done
+        self.assertIn("Current mission: none, the story is done.", said)
+        self.assertIn("Title 'Ancient Flame Follower' earned.", said)
+        self.assertIn("Key item 'Mysterious Amulet' taken away (An Invitation West uses it up).", said)
+        self.assertEqual((p.current[6], p.kis[1500]), (850, None))
+        self.assertEqual("".join(self.run_cmd("query missions 6", player=p)).count(":1:"), 5)
+        self.run_cmd("missions 6 0", player=p)
+        self.assertIsNone(p.current[6])                                    # not begun
+        self.assertEqual("".join(self.run_cmd("query missions 6", player=p)).count(":1:"), 0)
 
     def test_missions_done_through_with_rank(self):
         p = self.player()

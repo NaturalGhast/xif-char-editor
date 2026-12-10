@@ -184,6 +184,7 @@ ASSAULT_NAMES = {"OPERATION_BLACK_PEARL": "Operation: Black Pearl", "OPERATION_S
 ATTACH_BLOB = 36                          # char_pet.unlocked_attachments: heads, frames, 2 unused, uint32 bits[8]
 MISSION_LOGS_TOTAL, MISSION_LOG_SIZE = 15, 70   # chars.missions: per log uint16 current, upper, lower, bool done[64]
 MISSION_NONE = 0xFFFF
+COP_LOG = 6                                   # Chains of Promathia: done = below the current mission (gamedata.COP_LOG)
 NATIONS = ("San d'Oria", "Bastok", "Windurst")
 RANK_COLUMNS = ("rank_sandoria", "rank_bastok", "rank_windurst")
 # char_points columns of the era: (column, label, era switch, group). 0 .. POINTS_MAX each.
@@ -341,6 +342,10 @@ class Rules:
         self.assaults = G.assaults(scripts, ASSAULT_NAMES, ASSAULT_AREAS) if self.eras.get("TOAU") else []
         self.missions = {log: rows for log, rows in G.missions(scripts).items() if self.eras.get(G.MISSION_LOGS[log][2], False)}
         self.mission_logs = {log: G.MISSION_LOGS[log][1] for log in self.missions}
+        self.cop_end = G.cop_end(scripts)
+        if self.cop_end is None:                 # no end to set: CoP stays out
+            self.missions.pop(G.COP_LOG, None)
+            self.mission_logs.pop(G.COP_LOG, None)
         cats = G.merits(self._module_files(server_dir, "merits.yaml"))
         self.merit_categories = []
         for c in cats:

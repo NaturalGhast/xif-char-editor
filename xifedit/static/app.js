@@ -861,8 +861,9 @@ const TABS = {
       }).join("");
       return `<h2>Missions</h2>
         <p class="muted small">Pick how far each story is done: those missions are flagged complete in order and the next one becomes current
-          (a nation's next mission is taken from a gate guard). The rank and the titles they give come with them; their key items and gil don't.
-          Chains of Promathia keeps its progress in steps inside each mission and isn't edited here. Only the character's own nation's missions can be done.</p>
+          (a nation's next mission is taken from a gate guard). The rank, titles and key items they give come with them, less the key items they use up; gil and gear don't.
+          Chains of Promathia has no flags: the game counts every mission before the current one as done, so only the current mission moves.
+          Only the character's own nation's missions can be done.</p>
         ${cards}`;
     },
     bind(p) {
