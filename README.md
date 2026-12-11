@@ -16,7 +16,7 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
-**New in 2.0.9:** the Item Browser's "Up to level" filter now follows your world's level cap instead of always 99, so it won't show gear you can't receive. Fixed in both the desktop app and the in-game add-on; update the add-on on the app's In-game add-on tab and restart the world to pick it up.
+**New in 2.0.9:** The Item Browser's "Up to level" box now stops at your world's level cap instead of 99.
 
 **New in 2.0.8:** the Missions tab has Chains of Promathia, 1-0 Ancient Flames Beckon through 8-4 Dawn. The game counts every CoP mission before the current one as done, so a jump sets the current mission, with the titles and key items those missions give (less the ones they use up). The in-game window does it too. Update the add-on on the app's In-game add-on tab, then restart the world.
 
