@@ -7,8 +7,8 @@ VSVersionInfo(
       StringStruct('FileDescription', 'XI Forever Character Editor'),
       StringStruct('LegalCopyright', 'Copyright (c) 2026 NaturalGhast'),
       StringStruct('ProductName', 'XI Forever Character Editor'),
-      StringStruct('FileVersion', '2.0.8'),
-      StringStruct('ProductVersion', '2.0.8'),
+      StringStruct('FileVersion', '2.0.9'),
+      StringStruct('ProductVersion', '2.0.9'),
       StringStruct('OriginalFilename', 'XIForeverCharEditor.exe'),
       StringStruct('InternalName', 'XIForeverCharEditor')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
