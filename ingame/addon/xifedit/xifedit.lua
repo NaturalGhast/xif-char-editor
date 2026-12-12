@@ -1257,7 +1257,7 @@ local function itemsTab()
     imgui.PushItemWidth(lvlW);
     imgui.InputInt('##xifedit_maxlvl', f.maxLvl, 1, 10);
     imgui.PopItemWidth();
-    f.maxLvl[1] = math.max(0, math.min(r.maxLevel or 99, f.maxLvl[1]));
+    f.maxLvl[1] = math.max(0, math.min(99, f.maxLvl[1]));
     flow(buttonW('My job & level'));
     if button('My job & level') then
         for i, abbr in ipairs(JOB_ORDER) do
@@ -1348,8 +1348,8 @@ local function bagsTab()
 end
 
 -------------------------------------------------------------------------------- spells
--- Every spell of the world's era, from the world's own spell table (server/sql/spell_list.sql, next to this
--- Ashita), named as the game names them. What the character knows comes from the game on this PC.
+-- Every spell of the world's era, from the world's own spells (server/data/spells.yaml, or server/sql/spell_list.sql
+-- before v0.4.22, next to this Ashita), named as the game names them. What the character knows comes from the game on this PC.
 local SPELL_GROUPS = { { 6, 'White Magic' }, { 2, 'Black Magic' }, { 5, 'Summoning' }, { 4, 'Ninjutsu' },
     { 1, 'Songs' }, { 3, 'Blue Magic' }, { 7, 'Geomancy' }, { 8, 'Trusts' } };
 local spellCat = { list = nil, tried = false, view = nil, viewKey = nil, viewAt = 0 };
@@ -1367,34 +1367,198 @@ local function serverFile(name)
     return items and items:gsub('item_basic%.sql$', name) or nil;
 end
 
-local function readSpells()
-    if spellCat.tried then return spellCat.list; end
-    spellCat.tried = true;
-    local path = serverFile('spell_list.sql');
-    local f = path and io.open(path, 'r');
+-- Since LandSandBoat dropped the spell_list table (XI: Forever Offline v0.4.22), the server reads its spells from
+-- data/spells.yaml with the patches of the modules modules/init.txt loads merged over it (an era's
+-- "banishga: {jobs: {pld: null}}" takes a job away). Spells marked "# Capture needed" are left out: the old
+-- spell_list.sql had them commented out. Returns { { id, name, levels, group, tag } } or nil (no spells.yaml).
+local YAML_JOBS = { 'war', 'mnk', 'whm', 'blm', 'rdm', 'thf', 'pld', 'drk', 'bst', 'brd', 'rng', 'sam', 'nin', 'drg',
+                    'smn', 'blu', 'cor', 'pup', 'dnc', 'sch', 'geo', 'run' }
+local YAML_GROUPS = { none = 0, song = 1, black = 2, blue = 3, ninjutsu = 4, summoning = 5, white = 6, geomancy = 7,
+                      trust = 8 }
+local YAML_NULL = {}
+
+local function yamlValue(s)
+    s = s:match('^%s*(.-)%s*$')
+    if s:sub(1, 1) == '{' and s:sub(-1) == '}' then
+        local out, depth, start, inner = {}, 0, 1, s:sub(2, -2)
+        local function add(part)
+            local k, v = part:match('^%s*([%w_]+)%s*:(.*)$')
+            if k then
+                out[k] = yamlValue(v)
+            end
+        end
+
+        for i = 1, #inner do
+            local c = inner:sub(i, i)
+            if c == '{' or c == '[' then
+                depth = depth + 1
+            elseif c == '}' or c == ']' then
+                depth = depth - 1
+            elseif c == ',' and depth == 0 then
+                add(inner:sub(start, i - 1))
+                start = i + 1
+            end
+        end
+
+        add(inner:sub(start))
+        return out
+    end
+
+    if s == 'null' or s == '~' then
+        return YAML_NULL
+    end
+
+    return tonumber(s) or (s:gsub("^['\"](.*)['\"]$", '%1'))
+end
+
+local function yamlMerge(dst, src)
+    for k, v in pairs(src) do
+        if v == YAML_NULL then
+            dst[k] = nil
+        elseif type(v) == 'table' and type(dst[k]) == 'table' then
+            yamlMerge(dst[k], v)
+        else
+            dst[k] = v
+        end
+    end
+end
+
+local function yamlSpellFile(path, into, skip)
+    local f = io.open(path, 'r')
+    if not f then
+        return false
+    end
+
+    local inSpells, cur = false, nil
+    for row in f:lines() do
+        local raw = row:gsub('\r$', '')
+        local line = raw:gsub('%s+#.*$', '')
+        if not raw:match('^%s*#') and line:match('%S') then
+            local indent = #line:match('^ *')
+            local key, val = line:match('^%s*([%w_]+):%s*(.-)%s*$')
+            if indent == 0 then
+                inSpells, cur = key == 'spells', nil
+            elseif inSpells and key and indent == 2 then
+                cur = into[key] or {}
+                into[key] = cur
+                if val ~= '' then
+                    local v = yamlValue(val)
+                    if type(v) == 'table' and v ~= YAML_NULL then
+                        yamlMerge(cur, v)
+                    end
+                end
+            elseif inSpells and key and cur and indent == 4 and val ~= '' then
+                yamlMerge(cur, { [key] = yamlValue(val) })
+                if key == 'id' and skip and raw:find('#%s*Capture needed') then
+                    skip[tonumber(val) or -1] = true
+                end
+            end
+        end
+    end
+
+    f:close()
+    return true
+end
+
+local function yamlSpells(root)
+    local files = { root .. 'data/spells.yaml' }
+    local init = io.open(root .. 'modules/init.txt', 'r')
+    if init then
+        for raw in init:lines() do
+            local entry = raw:gsub('#.*$', ''):match('^%s*(.-)%s*$'):gsub('^/+', ''):gsub('/+$', '')
+            if entry ~= '' then
+                for _, folder in ipairs(entry:find('/data') and { entry } or { entry, entry .. '/data' }) do
+                    local p, seen = root .. 'modules/' .. folder .. '/spells.yaml', false
+                    for _, q in ipairs(files) do
+                        seen = seen or q == p
+                    end
+
+                    local h = not seen and io.open(p, 'r')
+                    if h then
+                        h:close()
+                        files[#files + 1] = p
+                    end
+                end
+            end
+        end
+
+        init:close()
+    end
+
+    local spells, skip = {}, {}
+    if not yamlSpellFile(files[1], spells, skip) then
+        return nil
+    end
+
+    for i = 2, #files do
+        yamlSpellFile(files[i], spells, nil)
+    end
+
+    local out = {}
+    for name, s in pairs(spells) do
+        local id = tonumber(s.id)
+        if id and not skip[id] then
+            local levels = {}
+            if type(s.jobs) == 'table' then
+                for job, key in ipairs(YAML_JOBS) do
+                    local level = tonumber(s.jobs[key])
+                    if level and level > 0 then
+                        levels[job] = level
+                    end
+                end
+            end
+
+            out[#out + 1] = { id = id, name = name, levels = levels, group = tonumber(s.group) or YAML_GROUPS[s.group] or 0,
+                              tag = type(s.content) == 'string' and s.content:upper() or nil }
+        end
+    end
+
+    return out
+end
+
+-- the spells as { id, name, levels, group, tag }: data/spells.yaml since v0.4.22, else sql/spell_list.sql
+local function spellRows()
+    local items = serverItemFile();
+    if not items then return nil; end
+    local root = items:gsub('sql[/\\]item_basic%.sql$', '');
+    local rows = yamlSpells(root);
+    if rows then return rows; end
+    local f = io.open(root .. 'sql\\spell_list.sql', 'r');
     if not f then return nil; end
-    local okR, rm = pcall(function() return AshitaCore:GetResourceManager(); end);
-    local list = {};
+    rows = {};
     for row in f:lines() do
         local id, name, hex, group = row:match("^INSERT INTO `spell_list` VALUES %((%d+),'([^']*)',0x(%x+),(%d+),");
         if id then
-            id = tonumber(id);
             local levels = {};
             for job = 1, #JOB_NAMES do
                 local level = tonumber(hex:sub(2 * job - 1, 2 * job), 16) or 0;
                 if level > 0 then levels[job] = level; end
             end
-            local shown = prettyName(name);
-            if okR and rm ~= nil then
-                local ok, sp = pcall(rm.GetSpellById, rm, id);
-                local n = ok and sp ~= nil and sp.Name and sp.Name[1];
-                if type(n) == 'string' and #n > 1 then shown = n; end
-            end
-            list[#list + 1] = { id = id, name = shown, lower = shown:lower(), raw = name, levels = levels,
-                                group = tonumber(group), tag = row:match(",'(%u+)',[^,]+,[^,]+%);%s*$") };
+            rows[#rows + 1] = { id = tonumber(id), name = name, levels = levels, group = tonumber(group),
+                                tag = row:match(",'(%u+)',[^,]+,[^,]+%);%s*$") };
         end
     end
     f:close();
+    return rows;
+end
+
+local function readSpells()
+    if spellCat.tried then return spellCat.list; end
+    spellCat.tried = true;
+    local rows = spellRows();
+    if not rows then return nil; end
+    local okR, rm = pcall(function() return AshitaCore:GetResourceManager(); end);
+    local list = {};
+    for _, s in ipairs(rows) do
+        local shown = prettyName(s.name);
+        if okR and rm ~= nil then
+            local ok, sp = pcall(rm.GetSpellById, rm, s.id);
+            local n = ok and sp ~= nil and sp.Name and sp.Name[1];
+            if type(n) == 'string' and #n > 1 then shown = n; end
+        end
+        list[#list + 1] = { id = s.id, name = shown, lower = shown:lower(), raw = s.name, levels = s.levels,
+                            group = s.group, tag = s.tag };
+    end
     table.sort(list, function(a, b) return a.name < b.name; end);
     spellCat.list = list;
     return list;
@@ -1493,7 +1657,7 @@ local function spellsTab()
 
     local list = readSpells();
     if list == nil then
-        wrapped("The world's spell table (server/sql/spell_list.sql, next to this Ashita) can't be read here.", C.bad);
+        wrapped("The world's spells (server/data/spells.yaml or server/sql/spell_list.sql, next to this Ashita) can't be read here.", C.bad);
         return;
     end
     if S.eraTags == nil then
@@ -2241,6 +2405,7 @@ local POINTS = {
     { 'periqia_assault_point', 'Periqia assault points', 'TOAU' },
     { 'ilrusi_assault_point', 'Ilrusi assault points', 'TOAU' },
     { 'nyzul_isle_assault_point', 'Nyzul Isle assault points', 'TOAU' }, { 'zeni_point', 'Zeni', 'TOAU' },
+    { 'therion_ichor', 'Therion Ichor', 'TOAU' },
     { 'guild_fishing', 'Fishing guild points', 'BASE' }, { 'guild_woodworking', 'Woodworking guild points', 'BASE' },
     { 'guild_smithing', 'Smithing guild points', 'BASE' }, { 'guild_goldsmithing', 'Goldsmithing guild points', 'BASE' },
     { 'guild_weaving', 'Clothcraft guild points', 'BASE' }, { 'guild_leathercraft', 'Leathercraft guild points', 'BASE' },

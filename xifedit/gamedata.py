@@ -224,10 +224,33 @@ def cop_end(scripts):
 
 
 # ----------------------------------------------------------------- merits (a small YAML reader for merits.yaml)
+def _flow_items(inner):
+    """The comma-separated parts of a flow list or mapping, keeping nested [..] and {..} whole."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(inner):
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(inner[start:i])
+            start = i + 1
+    parts.append(inner[start:])
+    return [p for p in parts if p.strip()]
+
+
 def _yaml_value(v):
     v = v.strip()
     if v.startswith("[") and v.endswith("]"):
-        return [_yaml_value(x) for x in v[1:-1].split(",") if x.strip()]
+        return [_yaml_value(x) for x in _flow_items(v[1:-1])]
+    if v.startswith("{") and v.endswith("}"):          # {whm: 1, rdm: 3}, as spells.yaml writes a spell's jobs
+        out = {}
+        for item in _flow_items(v[1:-1]):
+            key, _, val = item.partition(":")
+            out[key.strip()] = _yaml_value(val)
+        return out
+    if v in ("null", "~"):
+        return None
     if re.fullmatch(r"0x[0-9A-Fa-f]+", v):
         return int(v, 16)
     if re.fullmatch(r"-?\d+", v):
@@ -263,11 +286,35 @@ def yaml_tree(text):
 
 def deep_merge(base, patch):
     for k, v in patch.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        if v is None:                                    # a module's "pld: null" takes the key out
+            base.pop(k, None)
+        elif isinstance(v, dict) and isinstance(base.get(k), dict):
             deep_merge(base[k], v)
         else:
             base[k] = v
     return base
+
+
+def spells(paths, group_enum_path):
+    """Every spell from data/spells.yaml with the modules' patches merged over it, as the server loads them since
+    LandSandBoat dropped the spell_list table (XI: Forever Offline v0.4.22):
+    [{"id", "name", "jobs": {"whm": 1, ...}, "content", "group"}].
+
+    Spells marked "# Capture needed" on their id are left out: the old spell_list.sql had them commented out (not in
+    the game), and they carry no content tag that would keep the later ones (Unity Blue Magic, Inundation) out of the era."""
+    tree = {}
+    for path in paths:
+        deep_merge(tree, yaml_tree(_read(path)))
+    uncaptured = {int(i) for i in re.findall(r"^\s+id:\s*(\d+)\s*#\s*Capture needed", _read(paths[0]) if paths else "", re.M)}
+    groups = yaml_tree(_read(group_enum_path)).get("values", {})
+    out = []
+    for name, info in (tree.get("spells") or {}).items():
+        if not isinstance(info, dict) or not isinstance(info.get("id"), int) or info["id"] in uncaptured:
+            continue
+        jobs, group = info.get("jobs"), info.get("group")
+        out.append({"id": info["id"], "name": name, "jobs": jobs if isinstance(jobs, dict) else {},
+                    "content": info.get("content"), "group": group if isinstance(group, int) else groups.get(group, 0)})
+    return out
 
 
 def merits(paths):

@@ -199,6 +199,7 @@ POINTS = (("sandoria_cp", "San d'Oria conquest points", "BASE", "Conquest"),
           ("ilrusi_assault_point", "Ilrusi assault points", "TOAU", "Aht Urhgan"),
           ("nyzul_isle_assault_point", "Nyzul Isle assault points", "TOAU", "Aht Urhgan"),
           ("zeni_point", "Zeni", "TOAU", "Aht Urhgan"),
+          ("therion_ichor", "Therion Ichor", "TOAU", "Einherjar"),
           ("guild_fishing", "Fishing guild points", "BASE", "Guild points"),
           ("guild_woodworking", "Woodworking guild points", "BASE", "Guild points"),
           ("guild_smithing", "Smithing guild points", "BASE", "Guild points"),
@@ -363,6 +364,18 @@ class Rules:
         block = re.search(r"local regionKITable\s*=\s*\{(.*?)\}", text, re.S)
         self.ef_insignias = [self.key_items[n] for n in re.findall(r"xi\.keyItem\.([A-Z0-9_]+)", block.group(1))
                              if n in self.key_items] if block else []
+
+    def spell_rows(self):
+        """(spellid, name, {job id: level}, content tag, group) for every spell, from data/spells.yaml and the
+        modules' patches: worlds on LandSandBoat after its spell_list table was dropped (XI: Forever Offline v0.4.22)."""
+        from . import gamedata as G
+        keys = {name.lower(): i + 1 for i, name in enumerate(JOBS)}
+        rows = []
+        for s in G.spells(self._module_files(self.server_dir, "spells.yaml"),
+                          os.path.join(self.server_dir, "data", "enums", "spell_group.yaml")):
+            levels = {keys[j]: int(lv) for j, lv in s["jobs"].items() if j in keys and isinstance(lv, int)}
+            rows.append((s["id"], s["name"], levels, s["content"], s["group"]))
+        return rows
 
     @staticmethod
     def _module_files(server_dir, filename):

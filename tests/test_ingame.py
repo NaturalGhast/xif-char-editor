@@ -31,7 +31,8 @@ ITEM_SQL = """INSERT INTO `item_basic` VALUES (513,0,'linkshell','linkshell','x'
 INSERT INTO `item_basic` VALUES (4096,0,'fire_crystal','fire_crystal','x',@USABLE_TYPE,12,@FLAG_MYSTERY_BOX | @FLAG_CANUSE,@CRYSTALS,15);
 INSERT INTO `item_basic` VALUES (4112,0,'potion','potion','x',@USABLE_TYPE,12,@FLAG_CANUSE,@MEDICINES,30);
 INSERT INTO `item_basic` VALUES (9091,0,'broken_lu_shangs_fishing_rod_+1','b._lu._rod_+1','x',@GENERAL_TYPE,1,@FLAG_NOSALE | @FLAG_EX | @FLAG_RARE,@NONE,0);
-INSERT INTO `item_basic` VALUES (12345,0,'big_helm','big_helm','x',@ARMOR_TYPE,1,@FLAG_CANEQUIP,@HEAD,1);
+INSERT INTO `item_basic` VALUES (4151,0,'flask_of_echo_drops','echo_drops','x',@USABLE_TYPE,12,@FLAG_MYSTERY_BOX | @FLAG_CANUSE | @FLAG_CANTRADENPC,@MEDICINES,200);
+INSERT INTO `item_basic` VALUES (12345,0,'big_helm','big_helm','x',@EQUIPMENT_TYPE,1,@FLAG_CANEQUIP,@HEAD,1);
 INSERT INTO `item_basic` VALUES (13000,0,'not_rare','not_rare','x',@GENERAL_TYPE,1,@FLAG_NO_RARE_CHECK,@NONE,1);
 INSERT INTO `item_basic` VALUES (65535,0,'gil','gil','x',@CURRENCY_TYPE,0,0,@NONE,0);
 """
@@ -43,6 +44,65 @@ SPELL_SQL = (
     "INSERT INTO `spell_list` VALUES (513,'venom_shell',0x0000000000000000000000000000000400000000000000,4,0,0,0,1,@SKILL_BLUE_MAGIC,86,3000,45000,0,0,513,2000,0,0,1.00,0,0,0,200,0,'TOAU',NULL,0);\n"
     "INSERT INTO `spell_list` VALUES (144,'fire',0x0000000100000000000000000000000000000000000000,2,1,@ELEMENT_FIRE,0,4,@SKILL_ELEMENTAL,7,500,2000,2,252,144,2000,0,10,1.00,0,0,0,200,0,NULL,NULL,0);\n"
     "INSERT INTO `spell_list` VALUES (298,'titan',0x0000000000000000000000000000014C0000000000000,3,0,0,0,1,@SKILL_SUMMONING,15,5000,9000,0,0,298,2000,0,0,1.00,0,0,0,200,0,NULL,NULL,0);\n")
+
+# the same spells as data/spells.yaml writes them since v0.4.22 (LandSandBoat dropped spell_list), with a spell the
+# old SQL had commented out ("Capture needed") and an era module that takes Paladin off Cure
+SPELLS_YAML = """# yaml-language-server: $schema=schemas/spells.schema.json
+
+meta:
+  enum:
+    - cpp:
+        underlying: uint16_t
+
+spells:
+  cure:
+    id:                  1
+    group:               white
+    jobs:                {whm: 1, rdm: 3, pld: 5, sch: 5}
+    targets:             [self, player_party, enemy]
+    cast_time:           2.25
+
+  stone_ii:
+    id:                  160
+    group:               black
+    jobs:                {blm: 26, rdm: 35}
+
+  venom_shell:
+    id:                  513
+    group:               blue
+    jobs:                {blu: 4}
+    content:             toau
+
+  fire:
+    id:                  144
+    group:               black
+    jobs:                {blm: 1}
+
+  titan:
+    id:                  298
+    group:               summoning
+    jobs:                {smn: 1}
+
+  inundation:
+    id:                  879                   # Capture needed
+    group:               white
+    jobs:                {rdm: 64}
+"""
+SPELLS_YAML_ERA = """# Spells as they were before the ROV changes.
+
+spells:
+  cure: {jobs: {pld: null}, mp_cost: 8}
+"""
+
+
+def write_yaml_world(server):
+    """data/spells.yaml and an era module's patch under a server folder, loaded by modules/init.txt."""
+    for rel, text in (("data/spells.yaml", SPELLS_YAML), ("modules/era/data/rov/spells.yaml", SPELLS_YAML_ERA),
+                      ("modules/init.txt", "# modules\nera/data\nera/data/rov\ncustom/lua/squad.lua\n")):
+        path = os.path.join(server, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
 
 QUESTS_LUA = """xi.quest.area =
 {
@@ -256,7 +316,7 @@ class ServerModuleTests(unittest.TestCase):
                 function p:delItem(id, qty, bag) self.deleted = { id, qty, bag } return true end
                 return p
             end
-            GetItemByID = function(id) return { getReqLvl = function() return id == 12345 and 99 or 0 end } end
+            GetItemByID = function(id) return { getReqLvl = function() return (id == 12345 or id == 4151) and 99 or 0 end } end
         """)
         self.module = self.lua.execute(_read(SERVER))
         self.spells = tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False, encoding="utf-8")
@@ -408,6 +468,13 @@ class ServerModuleTests(unittest.TestCase):
             self.assertTrue(said[0].startswith("xifedit:error|") and why in said[0], (cmd, said[0]))
         self.assertEqual(p.free, 30)
 
+    def test_give_echo_drops(self):
+        """Echo Drops is a medicine: the server's getReqLvl() said 99 for it, but only gear has a level."""
+        p = self.player()
+        said = self.run_cmd("give 4151 3", player=p)
+        self.assertEqual(said[0], "xifedit:done|3 x flask of echo drops put in the inventory.")
+        self.assertEqual(p.bag[4151], 3)
+
     def test_give_to_another_bag(self):
         p = self.player()
         said = self.run_cmd("give 4096 12 5", player=p)                 # a stack for the Mog Satchel
@@ -501,6 +568,33 @@ class ServerModuleTests(unittest.TestCase):
         self.assertIsNone(p.spells[298])                                  # Titan comes from a quest
         self.assertTrue(self.run_cmd("spells main", player=p)[0].startswith("xifedit:done|No new spells: the main job (BLM 37) already knows"))
         self.assertTrue(self.run_cmd("spells PLD", player=p)[0].startswith("xifedit:error|PLD is locked"))
+
+    def test_spells_from_spells_yaml(self):
+        """v0.4.22 worlds: no spell_list, the spells come from data/spells.yaml with the era modules' patches."""
+        server = tempfile.mkdtemp()
+        try:
+            write_yaml_world(server)
+            self.module.paths["root"] = server.replace("\\", "/") + "/"
+            self.module.paths["spells"] = os.path.join(server, "sql", "spell_list.sql")      # not there
+            p = self.player()                                              # BLM 37, RDM 18
+            self.assertEqual(self.run_cmd("spell 160", player=p)[0], "xifedit:done|Spell Stone II learned.")
+            p.levels[5] = 0
+            said = self.run_cmd("spell 1", player=p)                      # the era module took PLD off Cure
+            self.assertTrue(said[0].startswith("xifedit:need|No job of yours can learn Cure yet (needs WHM 1, RDM 3)"), said[0])
+            self.assertTrue(self.run_cmd("spell 879", player=p)[0].startswith("xifedit:error|"))   # Capture needed
+            self.assertTrue(self.run_cmd("spell 513", player=p)[0].startswith("xifedit:error|Spell 513 doesn't exist in this world's era"))
+            p.levels[5] = 18
+            said = self.run_cmd("spells all", player=p)
+            self.assertEqual(said[0], "xifedit:done|Learned 2 spells available at the current levels of every unlocked job (BLM 1, RDM 1).")
+        finally:
+            import shutil
+            shutil.rmtree(server, ignore_errors=True)
+
+    def test_no_spells_at_all(self):
+        self.module.paths["root"] = tempfile.gettempdir().replace("\\", "/") + "/no-such-world/"
+        self.module.paths["spells"] = os.path.join(tempfile.gettempdir(), "no-such-world", "spell_list.sql")
+        said = self.run_cmd("spells all", player=self.player())
+        self.assertIn("data/spells.yaml or sql/spell_list.sql", said[0])
 
     def test_skills_to_what_the_jobs_allow(self):
         p = self.player()                                                  # staff: BLM 37 x 3 = 111
@@ -698,6 +792,8 @@ class ServerModuleTests(unittest.TestCase):
         p = self.player()
         self.assertEqual(self.run_cmd("points imperial_standing 5000", player=p)[0], "xifedit:done|Imperial Standing 0 -> 5,000.")
         self.assertEqual(p.currency["imperial_standing"], 5000)
+        self.assertEqual(self.run_cmd("points therion_ichor 1200", player=p)[0], "xifedit:done|Therion Ichor 0 -> 1,200.")
+        self.assertEqual(p.currency["therion_ichor"], 1200)
         self.assertTrue(self.run_cmd("points bayld 5", player=p)[0].startswith("xifedit:error|bayld isn't a point balance"))
         self.assertTrue(self.run_cmd("points zeni_point 10000000", player=p)[0].startswith("xifedit:error|Points go from 0 to 9,999,999"))
         self.assertTrue(self.run_cmd("merits 10", player=p)[0].startswith("xifedit:need|Merit points are earned at level 75"))
@@ -1094,6 +1190,27 @@ class AddonTests(unittest.TestCase):
             self.assertIn("No job of yours is at its level yet (BLM 26  RDM 35).", drawn)   # BLM 5 in this window
             lua.execute("frame({ 'Every job##xifedit_spellsall' }); frame({ 'Apply' })")
             self.assertEqual(self.sent(lua)[-1], "!xifedit forget 1")
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_spells_tab_reads_spells_yaml(self):
+        """v0.4.22 worlds: the Spells tab reads server/data/spells.yaml and the era modules' patches."""
+        root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(root, "server", "sql"))
+        os.makedirs(os.path.join(root, "Ashita"))
+        with open(os.path.join(root, "server", "sql", "item_basic.sql"), "w", encoding="utf-8") as f:
+            f.write(ITEM_SQL)
+        write_yaml_world(os.path.join(root, "server"))
+        try:
+            lua = self.window(os.path.join(root, "Ashita") + os.sep)
+            lua.execute("known[1] = true; hear({ 'eras|ROTZ,COP' }); state(); frame({ 'Spells' }); frame()")
+            drawn = list(lua.globals().drawn.values())
+            self.assertIn("Cure", drawn)
+            self.assertIn("Stone II", drawn)
+            self.assertNotIn("Venom Shell", drawn)                        # TOAU
+            self.assertNotIn("Inundation", drawn)                         # Capture needed
+            self.assertIn("WHM 1  RDM 3  SCH 5", drawn)                    # the era module took PLD off Cure
         finally:
             import shutil
             shutil.rmtree(root, ignore_errors=True)

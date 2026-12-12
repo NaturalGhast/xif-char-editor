@@ -545,7 +545,7 @@ end
 -- ---------------------------------------------------------------------------------------------- items
 -- The server's Lua can't see an item's stack size, so it comes from the world's own item table (sql/item_basic.sql,
 -- read once): id -> { name, type, stack, flags } (type and flags as the file writes them: '@USABLE_TYPE', '@FLAG_EX | ...').
-local paths = { items = 'sql/item_basic.sql', spells = 'sql/spell_list.sql' }
+local paths = { items = 'sql/item_basic.sql', spells = 'sql/spell_list.sql', root = '' }  -- root: the server folder
 local itemTable = nil
 
 local function loadItems()
@@ -575,7 +575,13 @@ local function hasFlag(item, flag)
     return (item.flags .. ' '):find('@' .. flag .. '[^%w_]') ~= nil
 end
 
-local function itemLevel(id)
+-- Only weapons and armor have a level: the server answers getReqLvl() for other items too (Echo Drops came back as
+-- level 99), so a medicine or a crystal is never "gear above the level cap". As the desktop editor (item_equipment).
+local function itemLevel(id, item)
+    if item and item.type ~= '@WEAPON_TYPE' and item.type ~= '@EQUIPMENT_TYPE' then
+        return 0
+    end
+
     local ok, level = pcall(function()
         local item = GetItemByID(id)
         return item and item:getReqLvl() or 0
@@ -668,7 +674,7 @@ function edits.give(player, id, qty, bag)
         return nil, 'Linkshells are made in the game.'
     end
 
-    local level = itemLevel(id)
+    local level = itemLevel(id, item)
     if level > maxLevel() then
         return nil, name .. ' is level ' .. level .. " gear, above this world's level cap (" .. maxLevel() .. ').'
     end
@@ -839,7 +845,7 @@ function edits.deliver(player, id, qty, from)
         return nil, name .. " can't be sent: linkshells are made in the game."
     end
 
-    local level = itemLevel(id)
+    local level = itemLevel(id, item)
     if level > maxLevel() then
         return nil, name .. " can't be sent: it is level " .. level .. " gear, above this world's level cap (" ..
             maxLevel() .. ').'
@@ -1029,7 +1035,8 @@ function edits.cap(player, cap)
 end
 
 -- ---------------------------------------------------------------------------------------------- spells
--- What each job learns at which level, from the world's own spell table (sql/spell_list.sql, read once). As the
+-- What each job learns at which level, from the world's own spells (data/spells.yaml, or sql/spell_list.sql before
+-- v0.4.22; read once). As the
 -- desktop editor does it: a spell can be learned when any unlocked job of the character is at its level, it has to
 -- be in the world's era (its content tag; trusts came with Seekers of Adoulin), and the avatars and other spells that
 -- come from a quest or a fight are left out of "learn all".
@@ -1039,9 +1046,169 @@ local QUEST_SPELLS = { ifrit = true, titan = true, leviathan = true, garuda = tr
                        fenrir = true, diabolos = true, alexander = true, odin = true, atomos = true, cait_sith = true,
                        siren = true }
 
+-- Since LandSandBoat dropped the spell_list table (XI: Forever Offline v0.4.22), the server reads its spells from
+-- data/spells.yaml with the patches of the modules modules/init.txt loads merged over it (an era's
+-- "banishga: {jobs: {pld: null}}" takes a job away). Spells marked "# Capture needed" are left out: the old
+-- spell_list.sql had them commented out. Returns { { id, name, levels, group, tag } } or nil (no spells.yaml).
+local YAML_JOBS = { 'war', 'mnk', 'whm', 'blm', 'rdm', 'thf', 'pld', 'drk', 'bst', 'brd', 'rng', 'sam', 'nin', 'drg',
+                    'smn', 'blu', 'cor', 'pup', 'dnc', 'sch', 'geo', 'run' }
+local YAML_GROUPS = { none = 0, song = 1, black = 2, blue = 3, ninjutsu = 4, summoning = 5, white = 6, geomancy = 7,
+                      trust = 8 }
+local YAML_NULL = {}
+
+local function yamlValue(s)
+    s = s:match('^%s*(.-)%s*$')
+    if s:sub(1, 1) == '{' and s:sub(-1) == '}' then
+        local out, depth, start, inner = {}, 0, 1, s:sub(2, -2)
+        local function add(part)
+            local k, v = part:match('^%s*([%w_]+)%s*:(.*)$')
+            if k then
+                out[k] = yamlValue(v)
+            end
+        end
+
+        for i = 1, #inner do
+            local c = inner:sub(i, i)
+            if c == '{' or c == '[' then
+                depth = depth + 1
+            elseif c == '}' or c == ']' then
+                depth = depth - 1
+            elseif c == ',' and depth == 0 then
+                add(inner:sub(start, i - 1))
+                start = i + 1
+            end
+        end
+
+        add(inner:sub(start))
+        return out
+    end
+
+    if s == 'null' or s == '~' then
+        return YAML_NULL
+    end
+
+    return tonumber(s) or (s:gsub("^['\"](.*)['\"]$", '%1'))
+end
+
+local function yamlMerge(dst, src)
+    for k, v in pairs(src) do
+        if v == YAML_NULL then
+            dst[k] = nil
+        elseif type(v) == 'table' and type(dst[k]) == 'table' then
+            yamlMerge(dst[k], v)
+        else
+            dst[k] = v
+        end
+    end
+end
+
+local function yamlSpellFile(path, into, skip)
+    local f = io.open(path, 'r')
+    if not f then
+        return false
+    end
+
+    local inSpells, cur = false, nil
+    for row in f:lines() do
+        local raw = row:gsub('\r$', '')
+        local line = raw:gsub('%s+#.*$', '')
+        if not raw:match('^%s*#') and line:match('%S') then
+            local indent = #line:match('^ *')
+            local key, val = line:match('^%s*([%w_]+):%s*(.-)%s*$')
+            if indent == 0 then
+                inSpells, cur = key == 'spells', nil
+            elseif inSpells and key and indent == 2 then
+                cur = into[key] or {}
+                into[key] = cur
+                if val ~= '' then
+                    local v = yamlValue(val)
+                    if type(v) == 'table' and v ~= YAML_NULL then
+                        yamlMerge(cur, v)
+                    end
+                end
+            elseif inSpells and key and cur and indent == 4 and val ~= '' then
+                yamlMerge(cur, { [key] = yamlValue(val) })
+                if key == 'id' and skip and raw:find('#%s*Capture needed') then
+                    skip[tonumber(val) or -1] = true
+                end
+            end
+        end
+    end
+
+    f:close()
+    return true
+end
+
+local function yamlSpells(root)
+    local files = { root .. 'data/spells.yaml' }
+    local init = io.open(root .. 'modules/init.txt', 'r')
+    if init then
+        for raw in init:lines() do
+            local entry = raw:gsub('#.*$', ''):match('^%s*(.-)%s*$'):gsub('^/+', ''):gsub('/+$', '')
+            if entry ~= '' then
+                for _, folder in ipairs(entry:find('/data') and { entry } or { entry, entry .. '/data' }) do
+                    local p, seen = root .. 'modules/' .. folder .. '/spells.yaml', false
+                    for _, q in ipairs(files) do
+                        seen = seen or q == p
+                    end
+
+                    local h = not seen and io.open(p, 'r')
+                    if h then
+                        h:close()
+                        files[#files + 1] = p
+                    end
+                end
+            end
+        end
+
+        init:close()
+    end
+
+    local spells, skip = {}, {}
+    if not yamlSpellFile(files[1], spells, skip) then
+        return nil
+    end
+
+    for i = 2, #files do
+        yamlSpellFile(files[i], spells, nil)
+    end
+
+    local out = {}
+    for name, s in pairs(spells) do
+        local id = tonumber(s.id)
+        if id and not skip[id] then
+            local levels = {}
+            if type(s.jobs) == 'table' then
+                for job, key in ipairs(YAML_JOBS) do
+                    local level = tonumber(s.jobs[key])
+                    if level and level > 0 then
+                        levels[job] = level
+                    end
+                end
+            end
+
+            out[#out + 1] = { id = id, name = name, levels = levels, group = tonumber(s.group) or YAML_GROUPS[s.group] or 0,
+                              tag = type(s.content) == 'string' and s.content:upper() or nil }
+        end
+    end
+
+    return out
+end
+
 local function loadSpells()
     if spellTable then
         return spellTable
+    end
+
+    local yaml = yamlSpells(paths.root)
+    if yaml then
+        local t = {}
+        for _, s in ipairs(yaml) do
+            t[s.id] = { name = s.name, levels = s.levels, group = s.group, tag = s.tag }
+        end
+
+        spellTable = t
+        return t
     end
 
     local f = io.open(paths.spells, 'r')
@@ -1143,7 +1310,7 @@ end
 local function findSpell(word)
     local spells = loadSpells()
     if not spells then
-        return nil, "The world's spell table (sql/spell_list.sql) can't be read."
+        return nil, "The world's spells (data/spells.yaml or sql/spell_list.sql) can't be read."
     end
 
     local id = tonumber(word)
@@ -1217,7 +1384,7 @@ end
 function edits.spells(player, scope)
     local spells = loadSpells()
     if not spells then
-        return nil, "The world's spell table (sql/spell_list.sql) can't be read."
+        return nil, "The world's spells (data/spells.yaml or sql/spell_list.sql) can't be read."
     end
 
     local jobs, what = scopeJobs(player, scope)
@@ -2442,6 +2609,7 @@ local POINTS = {
     { 'periqia_assault_point', 'Periqia assault points', 'TOAU' },
     { 'ilrusi_assault_point', 'Ilrusi assault points', 'TOAU' },
     { 'nyzul_isle_assault_point', 'Nyzul Isle assault points', 'TOAU' }, { 'zeni_point', 'Zeni', 'TOAU' },
+    { 'therion_ichor', 'Therion Ichor', 'TOAU' },
     { 'guild_fishing', 'Fishing guild points', 'BASE' }, { 'guild_woodworking', 'Woodworking guild points', 'BASE' },
     { 'guild_smithing', 'Smithing guild points', 'BASE' }, { 'guild_goldsmithing', 'Goldsmithing guild points', 'BASE' },
     { 'guild_weaving', 'Clothcraft guild points', 'BASE' }, { 'guild_leathercraft', 'Leathercraft guild points', 'BASE' },

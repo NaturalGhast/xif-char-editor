@@ -33,11 +33,20 @@ class Catalog:
     def __init__(self, conn, rules):
         self.rules = rules
         cur = conn.cursor()
-        cur.execute("SELECT spellid, name, jobs, content_tag, `group` FROM spell_list")
+        # LandSandBoat dropped the spell_list table (XI: Forever Offline v0.4.22, migration 078_drop_spell_list):
+        # the server reads spells from data/spells.yaml since. Older worlds still have the table.
+        cur.execute("SHOW TABLES LIKE 'spell_list'")
+        if cur.fetchone():
+            cur.execute("SELECT spellid, name, jobs, content_tag, `group` FROM spell_list")
+            rows = []
+            for sid, name, jobs, tag, group in cur.fetchall():
+                jobs = bytes(jobs or b"")
+                rows.append((sid, name, {j + 1: jobs[j] for j in range(min(len(jobs), len(R.JOBS))) if jobs[j]}, tag, group))
+        else:
+            rows = rules.spell_rows()
         self.spells = {}
-        for sid, name, jobs, tag, group in cur.fetchall():
-            jobs = bytes(jobs or b"")
-            levels = {j + 1: jobs[j] for j in range(min(len(jobs), len(R.JOBS))) if jobs[j] and rules.job_in_era(j + 1)}
+        for sid, name, levels, tag, group in rows:
+            levels = {job: lv for job, lv in levels.items() if lv and rules.job_in_era(job)}
             # Trusts (spell group 8) carry no content tag but came with Seekers of Adoulin
             era_ok = rules.spell_in_era(tag) and (int(group or 0) != R.SPELL_GROUP_TRUST or rules.eras.get("SOA"))
             if levels and era_ok:
