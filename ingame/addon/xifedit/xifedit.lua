@@ -51,7 +51,7 @@ local S = {
     spellFilter = { group = 0, job = 0, hideKnown = { false }, learnable = { false } },
     find = { '' },        -- the item search box
     qty = { 1 },
-    filter = { cat = nil, group = nil, job = 0, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
+    filter = { cat = nil, group = nil, job = 0, minLvl = { 0 }, maxLvl = { 0 }, hideRare = { false }, hideEx = { false },
                giveable = { true }, sort = 'name' },
     openGroups = {},      -- the item categories opened in the browser
     giveBag = 0,          -- the bag the browser gives to (MAIL: the delivery box)
@@ -606,7 +606,7 @@ end
 local filtered = { key = nil, list = {} };
 
 local function filterItems(f, maxLevel)
-    local key = table.concat({ f.cat or '', f.group or '', f.text, f.job, f.maxLvl, tostring(f.hideRare), tostring(f.hideEx),
+    local key = table.concat({ f.cat or '', f.group or '', f.text, f.job, f.minLvl, f.maxLvl, tostring(f.hideRare), tostring(f.hideEx),
                                tostring(f.giveable), f.sort }, '|');
     if filtered.key == key then return filtered.list; end
     local words = {};
@@ -618,6 +618,7 @@ local function filterItems(f, maxLevel)
         if f.cat and it.cat ~= f.cat then ok = false;
         elseif f.group and not (it.cat == f.group or it.cat:sub(1, #f.group + 2) == f.group .. '->') then ok = false; end
         if ok and jobBit ~= 0 and it.jobs ~= 0 and bit.band(it.jobs, jobBit) == 0 then ok = false; end  -- (gear only)
+        if ok and f.minLvl > 0 and it.level < f.minLvl then ok = false; end
         if ok and f.maxLvl > 0 and it.level > f.maxLvl then ok = false; end
         if ok and f.hideRare and it.rare then ok = false; end
         if ok and f.hideEx and it.ex then ok = false; end
@@ -1252,11 +1253,16 @@ local function itemsTab()
     end
     imgui.PopItemWidth();
     local lvlW = textW('99') + 2 * frameH() + 2 * PAD_X + 16;
-    flow(textW('Up to level') + GAP + lvlW);
-    txt('Up to level'); same();
+    flow(textW('Level') + textW('to') + 4 * GAP + 2 * lvlW);
+    txt('Level'); same();
     imgui.PushItemWidth(lvlW);
+    imgui.InputInt('##xifedit_minlvl', f.minLvl, 1, 10);
+    if imgui.IsItemHovered() then imgui.SetTooltip('Lowest level (0: no limit)'); end
+    same(); txt('to'); same();
     imgui.InputInt('##xifedit_maxlvl', f.maxLvl, 1, 10);
+    if imgui.IsItemHovered() then imgui.SetTooltip('Highest level (0: no limit)'); end
     imgui.PopItemWidth();
+    f.minLvl[1] = math.max(0, math.min(99, f.minLvl[1]));
     f.maxLvl[1] = math.max(0, math.min(99, f.maxLvl[1]));
     flow(buttonW('My job & level'));
     if button('My job & level') then
@@ -1267,7 +1273,7 @@ local function itemsTab()
     end
     flow(buttonW('Clear filters'));
     if button('Clear filters') then
-        f.job, f.maxLvl[1], f.hideRare[1], f.hideEx[1], f.giveable[1] = 0, 0, false, false, true;
+        f.job, f.minLvl[1], f.maxLvl[1], f.hideRare[1], f.hideEx[1], f.giveable[1] = 0, 0, 0, false, false, true;
         S.find[1] = '';
     end
 
@@ -1281,7 +1287,7 @@ local function itemsTab()
     same();
     if button('Level##xifedit_sortl', f.sort == 'level' and 'on' or nil) then f.sort = 'level'; end
 
-    local list = filterItems({ cat = f.cat, group = f.group, text = S.find[1], job = f.job, maxLvl = f.maxLvl[1],
+    local list = filterItems({ cat = f.cat, group = f.group, text = S.find[1], job = f.job, minLvl = f.minLvl[1], maxLvl = f.maxLvl[1],
         hideRare = f.hideRare[1], hideEx = f.hideEx[1], giveable = f.giveable[1], sort = f.sort }, r.maxLevel);
 
     local w, h = avail();

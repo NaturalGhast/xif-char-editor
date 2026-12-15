@@ -253,6 +253,17 @@ class LevelFilterTests(unittest.TestCase):
             lua = handle.read()
         self.assertIn("math.min(99, f.maxLvl[1])", lua)
 
+    def test_level_range_in_both_filters(self):
+        """A lowest level as well as a highest one (players hide the level 1 gear)."""
+        with open(os.path.join(HERE, "..", "ingame", "addon", "xifedit", "xifedit.lua"), encoding="utf-8") as handle:
+            lua = handle.read()
+        self.assertIn("if ok and f.minLvl > 0 and it.level < f.minLvl then ok = false; end", lua)
+        self.assertIn("minLvl = f.minLvl[1], maxLvl = f.maxLvl[1]", lua)
+        with open(os.path.join(HERE, "..", "xifedit", "static", "app.js"), encoding="utf-8") as handle:
+            js = handle.read()
+        self.assertIn('id="ibLvlMin"', js)
+        self.assertIn("min_level: f.min_level", js)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,10 @@ class EditorTests(unittest.TestCase):
         levels = [it["level"] or 0 for it in war["items"]]
         self.assertEqual(levels, sorted(levels))
         self.assertTrue(all(lv <= 10 for lv in levels))
+        band = self.svc.browse_items({"cat": "Weapons->Sword", "min_level": "30", "max_level": "50"})   # a level range
+        self.assertTrue(band["items"])
+        self.assertTrue(all(30 <= it["level"] <= 50 for it in band["items"]))
+        self.assertTrue(all(it["level"] >= 2 for it in self.svc.browse_items({"group": "Armor", "min_level": "2"})["items"]))
         named = self.svc.browse_items({"q": "fire crystal"})
         self.assertIn("Fire Crystal", [it["name"] for it in named["items"]])
         no_rare = self.svc.browse_items({"group": "Weapons", "hide_rare": "1"})

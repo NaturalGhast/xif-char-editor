@@ -129,11 +129,11 @@ const craftRank = (level) => S.catalog.craft_ranks[Math.max(0, Math.ceil(level /
 const ROMAN = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 const spellName = (id) => S.catalog.spells.find((s) => s.id === id)?.name || id;
 // ---- the item browser (Items tab): filters live in S.ui.ib, the server filters the world's whole item list
-const IB_DEFAULT = { q: "", cat: null, group: null, job: 0, max_level: 0, hide_rare: false, hide_ex: false, giveable: true, sort: "name" };
+const IB_DEFAULT = { q: "", cat: null, group: null, job: 0, min_level: 0, max_level: 0, hide_rare: false, hide_ex: false, giveable: true, sort: "name" };
 function ib() { return S.ui.ib || (S.ui.ib = { ...IB_DEFAULT, open: {} }); }
 async function browseItems(keepFocus) {
   const f = ib(), ask = ++S.ui.ibAsk || (S.ui.ibAsk = 1);
-  const q = new URLSearchParams({ q: f.q, cat: f.cat || "", group: f.group || "", job: f.job, max_level: f.max_level,
+  const q = new URLSearchParams({ q: f.q, cat: f.cat || "", group: f.group || "", job: f.job, min_level: f.min_level, max_level: f.max_level,
     hide_rare: f.hide_rare ? 1 : 0, hide_ex: f.hide_ex ? 1 : 0, giveable: f.giveable ? 1 : 0, sort: f.sort });
   S.ui.ibLoading = true;
   try {
@@ -947,7 +947,7 @@ const TABS = {
           ${ui.itemBag === "delivery" ? `<label>from <input id="itemSender" maxlength="15" style="width:120px" value="${esc(ui.sender || "Moogle")}"></label>` : ""}</div>
           <div class="row">
             <label>Job <select id="ibJob"><option value="0">Any</option>${c.jobs.map((j) => `<option value="${j.id}" ${f.job === j.id ? "selected" : ""}>${j.abbr}</option>`).join("")}</select></label>
-            <label>Up to level <input id="ibLvl" type="number" min="0" max="99" value="${f.max_level}"></label>
+            <label title="0: no limit">Level <input id="ibLvlMin" type="number" min="0" max="99" value="${f.min_level}" style="width:60px"> to <input id="ibLvl" type="number" min="0" max="99" value="${f.max_level}" style="width:60px"></label>
             <button id="ibMine">My job &amp; level</button><button id="ibClear" class="ghost">Clear filters</button></div>
           <div class="row">
             <label><input type="checkbox" id="ibRare" ${f.hide_rare ? "checked" : ""}> Hide Rare</label>
@@ -1005,6 +1005,7 @@ const TABS = {
       };
       const set = (k, v) => { f[k] = v; browseItems(); };
       $("#ibJob", p).onchange = (e) => set("job", +e.target.value);
+      $("#ibLvlMin", p).onchange = (e) => set("min_level", Math.max(0, Math.min(99, parseInt(e.target.value, 10) || 0)));
       $("#ibLvl", p).onchange = (e) => set("max_level", Math.max(0, Math.min(99, parseInt(e.target.value, 10) || 0)));
       $("#ibRare", p).onchange = (e) => set("hide_rare", e.target.checked);
       $("#ibEx", p).onchange = (e) => set("hide_ex", e.target.checked);

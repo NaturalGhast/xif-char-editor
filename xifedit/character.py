@@ -107,14 +107,14 @@ class Catalog:
         return self._browser
 
     def browse_items(self, conn, f, limit=250):
-        """The items a browser filter shows: f has cat, group, q, job (1-22), max_level, hide_rare, hide_ex, giveable
+        """The items a browser filter shows: f has cat, group, q, job (1-22), min_level, max_level, hide_rare, hide_ex, giveable
         and sort ("name" or "level"). Returns the first `limit`, the count and the category tree."""
         data = self.browser(conn)
         words = str(f.get("q") or "").lower().split()
         cat, group = f.get("cat") or None, f.get("group") or None
         job = int(f.get("job") or 0)
         job_bit = 1 << (job - 1) if job > 0 else 0
-        top = int(f.get("max_level") or 0)
+        low, top = int(f.get("min_level") or 0), int(f.get("max_level") or 0)
         on = lambda k: str(f.get(k) or "").lower() in ("1", "true", "on")    # noqa: E731 (query strings)
         hide_rare, hide_ex, giveable = on("hide_rare"), on("hide_ex"), on("giveable")
         out = []
@@ -125,7 +125,7 @@ class Catalog:
                 continue
             if job_bit and it["jobs"] and not it["jobs"] & job_bit:           # (gear only: other items fit any job)
                 continue
-            if top and it["level"] > top:
+            if (low and it["level"] < low) or (top and it["level"] > top):
                 continue
             if (hide_rare and it["rare"]) or (hide_ex and it["ex"]) or (giveable and it["blocked"]):
                 continue
