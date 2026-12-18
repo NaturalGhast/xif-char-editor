@@ -33,6 +33,7 @@ INSERT INTO `item_basic` VALUES (4112,0,'potion','potion','x',@USABLE_TYPE,12,@F
 INSERT INTO `item_basic` VALUES (9091,0,'broken_lu_shangs_fishing_rod_+1','b._lu._rod_+1','x',@GENERAL_TYPE,1,@FLAG_NOSALE | @FLAG_EX | @FLAG_RARE,@NONE,0);
 INSERT INTO `item_basic` VALUES (4151,0,'flask_of_echo_drops','echo_drops','x',@USABLE_TYPE,12,@FLAG_MYSTERY_BOX | @FLAG_CANUSE | @FLAG_CANTRADENPC,@MEDICINES,200);
 INSERT INTO `item_basic` VALUES (12345,0,'big_helm','big_helm','x',@EQUIPMENT_TYPE,1,@FLAG_CANEQUIP,@HEAD,1);
+INSERT INTO `item_basic` VALUES (262,0,'mithra_mannequin','m_mannequin','x',@FURNISHING_TYPE,1,@FLAG_EX | @FLAG_RARE,@NONE,0);
 INSERT INTO `item_basic` VALUES (13000,0,'not_rare','not_rare','x',@GENERAL_TYPE,1,@FLAG_NO_RARE_CHECK,@NONE,1);
 INSERT INTO `item_basic` VALUES (65535,0,'gil','gil','x',@CURRENCY_TYPE,0,0,@NONE,0);
 """
@@ -474,6 +475,32 @@ class ServerModuleTests(unittest.TestCase):
         said = self.run_cmd("give 4151 3", player=p)
         self.assertEqual(said[0], "xifedit:done|3 x flask of echo drops put in the inventory.")
         self.assertEqual(p.bag[4151], 3)
+
+    def test_mannequins_get_their_race(self):
+        """A mannequin keeps its race (1-8) in its extra data: with none it stands as a Hume and takes no gear."""
+        self.lua.execute("""
+            function with_mannequins(p, held)
+                p.poses = {}
+                function p:setMannequinPose(id, race, pose) self.poses[#self.poses + 1] = id .. ':' .. race .. ':' .. pose end
+                function p:findItem(id)
+                    local data = held[id]
+                    return data and { getExData = function() return data end }
+                end
+                return p
+            end
+        """)
+        p = self.lua.eval("with_mannequins(make_player(false), {})")
+        said = self.run_cmd("give 262 1", player=p)
+        self.assertEqual(said[0], "xifedit:done|1 x mithra mannequin put in the inventory. It is Ex: it can't be traded away again.")
+        self.assertEqual(list(p.poses.values()), ["262:7:0"])           # the Mithra mannequin, race 7
+        # given before 2.0.11 (race 0): any state reply puts the race back, pose kept, and says so in the chat
+        p = self.lua.eval("with_mannequins(make_player(false), { [256] = { race = 1 }, [258] = { race = 0, pose = 2 }, "
+                          "[263] = { pose = 0 } })")
+        said = self.run_cmd("state", player=p)
+        self.assertEqual(list(p.poses.values()), ["258:3:2", "263:8:0"])
+        note = [s for s in said if not s.startswith("xifedit:")]
+        self.assertEqual(len(note), 1)
+        self.assertIn("were given without a race", note[0])
 
     def test_give_to_another_bag(self):
         p = self.player()

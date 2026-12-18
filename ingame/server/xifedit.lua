@@ -643,6 +643,37 @@ local function bagRefusal(player, bag, item)
     return nil
 end
 
+-- Mannequins (Hume male 256 .. Galka 263) keep their race (1-8, in the same order) in their extra data; with none
+-- they stand as a Hume and take no gear. setMannequinPose writes it, and the pose, to the item and its row.
+local MANNEQUIN_FIRST, MANNEQUIN_LAST = 256, 263
+
+local function giveMannequinRace(player, id, pose)
+    return pcall(function() player:setMannequinPose(id, id - MANNEQUIN_FIRST + 1, pose or 0) end)
+end
+
+-- Mannequins given without a race (by the editor before 2.0.11, or mailed to the delivery box) get theirs back.
+local function fixMannequins(player)
+    local fixed = {}
+    for id = MANNEQUIN_FIRST, MANNEQUIN_LAST do
+        local ok, data = pcall(function()
+            local item = player:findItem(id)
+            return item and item:getExData()
+        end)
+        if ok and type(data) == 'table' and (tonumber(data.race) or 0) == 0 and giveMannequinRace(player, id, data.pose) then
+            local items = loadItems()
+            fixed[#fixed + 1] = items and items[id] and items[id].name or tostring(id)
+        end
+    end
+
+    if #fixed > 0 then
+        player:printToPlayer('XI Forever editor: ' .. table.concat(fixed, ', ') .. (#fixed == 1 and ' was' or ' were') ..
+            ' given without a race and now ' .. (#fixed == 1 and 'has' or 'have') .. ' it. Leave the Mog House and ' ..
+            'come back in to see it.', xi.msg.channel.SYSTEM_3)
+    end
+
+    return #fixed
+end
+
 -- "give <id> <quantity> [bag]": a stack at a time. As the desktop editor: no gil or other currency (gil has its own
 -- box), no linkshells (made in the game), no gear above the world's level cap, one of a Rare item.
 function edits.give(player, id, qty, bag)
@@ -710,6 +741,10 @@ function edits.give(player, id, qty, bag)
         local added = player:addItem({ id = id, quantity = put })
         if not added then
             break
+        end
+
+        if id >= MANNEQUIN_FIRST and id <= MANNEQUIN_LAST then
+            giveMannequinRace(player, id, 0)
         end
 
         if bag ~= 0 then
@@ -3272,6 +3307,7 @@ local function listLines(player, kind, parts)
 end
 
 local function sendState(player)
+    fixMannequins(player)
     line(player, string.format('char|%s|%s|%d|%s|%d|%d|%d', player:getName(),
         JOBS[player:getMainJob()] or '?', player:getMainLvl(), JOBS[player:getSubJob()] or '-', player:getSubLvl(),
         player:getGil(), player:getLevelCap()))
@@ -3558,6 +3594,7 @@ xi.module.registerCommand('xifedit', command)
 
 -- for the tests (tests/test_ingame.py): the guard on its own
 m.refusal = refusal
+m.fixMannequins = fixMannequins
 m.worldIsPrivate = worldIsPrivate
 m.command = command
 m.edits = edits

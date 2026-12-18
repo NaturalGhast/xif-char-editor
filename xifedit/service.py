@@ -212,6 +212,7 @@ class Service:
                               "waiting": d["box"] == R.DELIVERY_IN and incoming.index(d["slot"]) >= R.DELIVERY_SHOWN,
                               "player": bool(d["senderid"]), "sent": bool(d["sent"]), "received": bool(d["received"])}
                              for d in c.delivery],
+                "mannequins_raceless": sum(1 for r in c.items.values() if R.raceless_mannequin(r)),
                 "delivery_unreadable": sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN and d["slot"] > R.DELIVERY_SLOT_MAX),
                 "delivery_gil": [sum(1 for d in c.delivery if d["box"] == R.DELIVERY_IN and d["item"] == R.GIL_ITEM),
                                  sum(d["qty"] for d in c.delivery if d["box"] == R.DELIVERY_IN and d["item"] == R.GIL_ITEM)],

@@ -93,6 +93,7 @@ function describe(r) {
     case "delivery_remove_all": return r.slots ? `Remove ${r.slots.length} selected deliver${r.slots.length > 1 ? "ies" : "y"} (deleted)`
       : "Remove everything from the delivery box (deleted)";
     case "delivery_renumber": return "Repair the delivery box numbering";
+    case "fix_mannequins": return "Give the mannequins their race";
     case "delivery_collect_gil": return "Collect the gil waiting in the delivery box";
     case "set_fame": return `${c.fame_areas.find((x) => x.key === r.area)?.name} fame → level ${r.level}`;
     case "key_item": return `${r.on ? "Give" : "Take"} key item “${kiName(r.ki)}”`;
@@ -166,6 +167,7 @@ function keyOf(r) {
     case "delivery_remove": case "delivery_collect": return `dbox:${r.slot}`;
     case "delivery_collect_all": case "delivery_remove_all": return r.slots ? null : "dbox:all";
     case "delivery_renumber": return "drn";
+    case "fix_mannequins": return "manq";
     case "delivery_collect_gil": return "dcg";
     case "learn_all": return "la:" + r.scope;
     case "title": return r.current ? "title:current" : "title:" + r.title;
@@ -961,6 +963,9 @@ const TABS = {
             stack size; Rare items only once per character; gear above level ${c.max_level}, currencies and linkshells can't be given.
             Sent to the delivery box, items arrive as mail from the name you give and are taken out in the game, at any Mog House or delivery moogle.</p></div>
         ${deliveryCard()}
+        ${s.mannequins_raceless ? `<div class="error">${s.mannequins_raceless === 1 ? "A mannequin has" : `${s.mannequins_raceless} mannequins have`} no race
+          (given by the editor before 2.0.11): set out, ${s.mannequins_raceless === 1 ? "it stands as a Hume and takes" : "they stand as Humes and take"} no gear.
+          <button id="mqFix" ${queued((r) => r.op === "fix_mannequins") ? "disabled" : ""}>Fix</button></div>` : ""}
         <h3>Bags</h3><div class="grid2">${bags}</div>`;
     },
     bind(p) {
@@ -990,6 +995,8 @@ const TABS = {
       dbatch("#dSelNone", () => { S.ui.dsel = []; render(); });
       const fix = $("#dFix", p);
       if (fix) fix.onclick = () => enqueue({ op: "delivery_renumber" });
+      const mq = $("#mqFix", p);
+      if (mq) mq.onclick = () => enqueue({ op: "fix_mannequins" });
       const col = $("#dCollect", p);
       if (col) col.onclick = () => enqueue({ op: "delivery_collect_gil" });
       const gs = $("#dGilSend", p);

@@ -1293,11 +1293,8 @@ class Editor:
             left = qty
             while left > 0:
                 put = min(stack, left)
-                extra = bytearray(24)
-                if charges:
-                    extra[1] = min(255, charges)
                 c.delivery.append({"box": R.DELIVERY_IN, "slot": None, "item": item["id"], "qty": put, "senderid": 0,
-                                   "sender": sender, "extra": bytes(extra), "new": True})
+                                   "sender": sender, "extra": R.new_extra(item["id"], charges), "new": True})
                 left -= put
             self.change(f"{qty} x {name} sent to the delivery box, from {sender}"
                         f"{f' ({stacks} stacks)' if stacks > 1 else ''}.")
@@ -1498,6 +1495,20 @@ class Editor:
                       f"{R.DELIVERY_SLOT_MAX}, where the server can't read them: collect the auction gil or take "
                       f"items out to make room.")
 
+    def fix_mannequins(self):
+        """Gives the race back to mannequins the editor handed out without one (before 2.0.11)."""
+        c, fixed = self.c, []
+        for key, row in sorted(c.items.items()):
+            if R.raceless_mannequin(row):
+                extra = bytearray(bytes(row.get("extra") or b"").ljust(24, b"\0")[:24])
+                extra[R.MANNEQUIN_RACE_BYTE] = row["item"] - R.MANNEQUINS.start + 1
+                c.items[key] = {**row, "extra": bytes(extra)}
+                item = self.cat.item(self.conn, row["item"])
+                fixed.append(R.pretty(item["name"]) if item else str(row["item"]))
+        if fixed:
+            self.change(f"Mannequins given their race: {', '.join(fixed)}. One already set out shows it after the Mog "
+                        f"House is entered again.")
+
     def delivery_renumber(self):
         moved, waiting = self._delivery_tidy(quiet=True)
         if moved:
@@ -1566,10 +1577,7 @@ class Editor:
         charges = self.cat.charges.get(item["id"])
         for slot in free[:need]:
             put = min(stack, left)
-            extra = bytearray(24)
-            if charges:
-                extra[1] = min(255, charges)          # a usable item starts with its charges (byte 1)
-            rows[(container, slot)] = {"item": item["id"], "qty": put, "extra": bytes(extra)}
+            rows[(container, slot)] = {"item": item["id"], "qty": put, "extra": R.new_extra(item["id"], charges)}
             left -= put
         self.change(f"{qty} x {R.pretty(item['name'])} put in the {label}.")
         if item["flags"] & R.ITEM_FLAG_EX:
@@ -1898,6 +1906,7 @@ class Editor:
         "delivery_send": lambda e, a: e.delivery_send(a["item"], a.get("qty", 1), a.get("sender")),
         "delivery_remove": lambda e, a: e.delivery_remove(a["slot"]),
         "delivery_renumber": lambda e, a: e.delivery_renumber(),
+        "fix_mannequins": lambda e, a: e.fix_mannequins(),
         "delivery_collect_gil": lambda e, a: e.delivery_collect_gil(),
         "delivery_collect": lambda e, a: e.delivery_collect(a["slot"], a.get("container", 0)),
         "delivery_collect_all": lambda e, a: e.delivery_collect_all(a.get("container", 0), a.get("slots")),
@@ -2065,9 +2074,13 @@ def write(conn, before, after):
         if old is None:
             cur.execute("INSERT INTO char_inventory (charid, location, slot, itemId, quantity, extra) VALUES (?, ?, ?, ?, ?, ?)",
                         (cid, key[0], key[1], row["item"], row["qty"], row["extra"]))
-        elif old["qty"] != row["qty"]:
-            cur.execute("UPDATE char_inventory SET quantity = ? WHERE charid = ? AND location = ? AND slot = ?",
-                        (row["qty"], cid, *key))
+        else:
+            if old["qty"] != row["qty"]:
+                cur.execute("UPDATE char_inventory SET quantity = ? WHERE charid = ? AND location = ? AND slot = ?",
+                            (row["qty"], cid, *key))
+            if old["extra"] != row["extra"]:          # (a mannequin given its race)
+                cur.execute("UPDATE char_inventory SET extra = ? WHERE charid = ? AND location = ? AND slot = ?",
+                            (row["extra"], cid, *key))
     # the delivery box: rows taken out, then the new ones (the server's trigger gives them their slots, in this order)
     kept = {(d["box"], d["orig"]) for d in a.delivery if not d.get("new")}
     for box, slot in sorted({(d["box"], d["orig"]) for d in b.delivery} - kept):

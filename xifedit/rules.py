@@ -124,6 +124,25 @@ CONTAINERS = {0: ("Inventory", "inventory"), 1: ("Mog Safe", "safe"), 4: ("Mog L
               5: ("Mog Satchel", "satchel"), 6: ("Mog Sack", "sack"), 7: ("Mog Case", "case")}
 ITEM_FLAG_LINKSHELL = 0x0100
 ITEM_FLAG_EX = 0x4000
+# Mannequins (Hume male 256 .. Galka 263) keep their race in byte 18 of the item's extra data, 1-8 in the same order.
+# Race 0 is unusable: the mannequin stands as a Hume and takes no gear.
+MANNEQUINS = range(256, 264)
+MANNEQUIN_RACE_BYTE = 18
+
+
+def new_extra(item_id, charges=None):
+    """The extra data of a freshly made item: a usable item's charges (byte 1), a mannequin's race."""
+    extra = bytearray(24)
+    if charges:
+        extra[1] = min(255, charges)
+    if item_id in MANNEQUINS:
+        extra[MANNEQUIN_RACE_BYTE] = item_id - MANNEQUINS.start + 1
+    return bytes(extra)
+
+
+def raceless_mannequin(row):
+    """A mannequin row with no race (given by the editor before 2.0.11)."""
+    return row["item"] in MANNEQUINS and bytes(row.get("extra") or b"").ljust(24, b"\0")[MANNEQUIN_RACE_BYTE] == 0
 ITEM_FLAG_RARE = 0x8000
 ITEM_TYPE_CURRENCY = 8
 LINKSHELL_ITEMS = frozenset((513, 514, 515))

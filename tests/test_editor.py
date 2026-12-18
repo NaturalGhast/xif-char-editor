@@ -156,6 +156,32 @@ class EditorTests(unittest.TestCase):
         p = self.plan({"op": "add_item", "item": 65535, "qty": 1, "container": 0})
         self.assertTrue(p["errors"])
 
+    def test_mannequins_get_their_race(self):
+        """A mannequin keeps its race (1-8) in byte 18 of its extra data: with none it stands as a Hume, gearless."""
+        def race(item):
+            conn = self.svc.db.connect()
+            try:
+                cur = conn.cursor()
+                cur.execute("SELECT extra FROM char_inventory WHERE charid = ? AND itemId = ?", (self.char, item))
+                return [bytes(r[0])[18] for r in cur.fetchall()]
+            finally:
+                conn.close()
+        r = self.svc.apply(self.char, [{"op": "add_item", "item": 262, "qty": 1, "container": 0}])
+        self.assertTrue(r["written"], r)
+        self.assertEqual(race(262), [7])                                    # the Mithra mannequin
+        conn = self.svc.db.connect()                                        # as the editor gave them before 2.0.11
+        try:
+            conn.cursor().execute("UPDATE char_inventory SET extra = ? WHERE charid = ? AND itemId = 262",
+                                  (bytes(24), self.char))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.svc.state(self.char)["mannequins_raceless"], 1)
+        r = self.svc.apply(self.char, [{"op": "fix_mannequins"}])
+        self.assertTrue(r["written"])
+        self.assertEqual(race(262), [7])
+        self.assertEqual(self.svc.state(self.char)["mannequins_raceless"], 0)
+
     def test_fame_quest_keyitem_title(self):
         cat = self.svc.catalog()
         ki = next(k["id"] for k in cat["key_items"] if k["name"] == "Chocobo License")
