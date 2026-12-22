@@ -102,7 +102,8 @@ local function refusal(player, load)
 
     if state ~= 'private' then
         return 'hosting', 'This world is open to co-op visitors: the character editor works only while it is private ' ..
-            '(turn hosting off on the launcher\'s CO-OP page, then PLAY again).'
+            '(on the launcher\'s CO-OP page, stop hosting, then PLAY again). Is co-op already off there? The launcher then ' ..
+            'left the world open: turn co-op on, PLAY once without hosting, and it is private again.'
     end
 
     return nil

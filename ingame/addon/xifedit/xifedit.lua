@@ -692,6 +692,18 @@ local WINDOW_VARS = {
     { 'ImGuiStyleVar_ScrollbarRounding', 6 }, { 'ImGuiStyleVar_GrabRounding', 6 },
 };
 
+-- The size of the window (the Size slider, "/xifedit size 150"): the text drawn bigger or smaller, and every padding
+-- and width with it. Kept for all characters in config/addons/xifedit/size.txt, which an update leaves alone.
+local SIZE_MIN, SIZE_MAX = 75, 200                               -- in percent; 200 still fits a 1080p screen
+local ui = { size = 100, slider = { 100 }, scale = 1, can = nil, win = nil, grow = nil };
+local UNSCALED = { ImGuiStyleVar_ButtonTextAlign = true, ImGuiStyleVar_FrameBorderSize = true,
+                   ImGuiStyleVar_ChildBorderSize = true, ImGuiStyleVar_WindowBorderSize = true };
+
+local function px(n)
+    if ui.scale == 1 then return n; end
+    return math.floor(n * ui.scale + 0.5);
+end
+
 -- Pushes what this ImGui has (a constant it lacks is skipped) and returns what to pop.
 local function push(colors, vars)
     local n = { c = 0, v = 0 };
@@ -701,7 +713,9 @@ local function push(colors, vars)
     end
     for _, item in ipairs(vars or {}) do
         local id = rawget(_G, item[1]);
-        if id ~= nil and pcall(imgui.PushStyleVar, id, item[2]) then n.v = n.v + 1; end
+        local v = item[2];
+        if not UNSCALED[item[1]] then v = type(v) == 'table' and { px(v[1]), px(v[2]) } or px(v); end
+        if id ~= nil and pcall(imgui.PushStyleVar, id, v) then n.v = n.v + 1; end
     end
     return n;
 end
@@ -752,6 +766,102 @@ local CHILD_FIT = rawget(_G, 'ImGuiChildFlags_AutoResizeY');    -- a child as ta
 -- Sizes from the font the game draws with (it is bigger than ImGui's own, and the player may scale it):
 -- nothing below is a fixed pixel width that text has to fit into.
 local PAD_X, GAP = 9, 8                                          -- FramePadding x and ItemSpacing x, as pushed
+
+local function pair(a, b)                                        -- two numbers, or one { x, y }
+    if type(a) ~= 'number' and a ~= nil and type(a) ~= 'boolean' then
+        local ok, x, y = pcall(function() return a.x or a[1], a.y or a[2]; end);
+        if ok then a, b = x, y; end
+    end
+    return tonumber(a), tonumber(b);
+end
+
+local function sizeFile()
+    local ok, base = pcall(function() return AshitaCore:GetInstallPath(); end);
+    if not ok or type(base) ~= 'string' then return nil; end
+    return (base:gsub('[\\/]+$', '')) .. '/config/addons/xifedit', '/size.txt';
+end
+
+-- percent, to the nearest 5; the window grows or shrinks with it (draw)
+local function setSize(percent, keep)
+    percent = math.floor(math.max(SIZE_MIN, math.min(SIZE_MAX, percent)) / 5 + 0.5) * 5;
+    if keep and percent ~= ui.size then
+        ui.grow = (ui.grow or 1) * percent / ui.size;
+        local dir, file = sizeFile();
+        if dir then
+            pcall(function()
+                (ashita.fs.create_dir or ashita.fs.create_directory)(dir);
+            end);
+            local f = io.open(dir .. file, 'w');
+            if f then f:write(tostring(percent)); f:close(); end
+        end
+    end
+    ui.size, ui.slider[1] = percent, percent;
+end
+
+local function loadSize()
+    local dir, file = sizeFile();
+    local f = dir and io.open(dir .. file, 'r');
+    if not f then return; end
+    local percent = tonumber((f:read('*l')));
+    f:close();
+    if percent then setSize(percent); end
+end
+
+-- Can this ImGui draw a font at a size (1.92: PushFont(font, size))? Asked once, with two sizes. ui.ratio is what it
+-- puts on top (a scale set for all of Ashita). One that can't draws the window as ever, without the slider.
+local function sizedFonts()
+    if ui.can ~= nil then return ui.can; end
+    local function at(size)
+        local got = nil;
+        if pcall(function() imgui.PushFont(imgui.GetFont(), size); end) then
+            got = tonumber(imgui.GetFontSize());
+            pcall(imgui.PopFont);
+        end
+        return got;
+    end
+    local a, b = at(20), at(30);
+    ui.can = a ~= nil and b ~= nil and a > 0 and math.abs(b / a - 1.5) < 0.05;
+    ui.ratio = ui.can and a / 20 or 1;
+    return ui.can;
+end
+
+-- Before the window: its font and paddings at the size asked for. Returns whether a font has to be popped.
+local function startSize()
+    ui.scale = sizedFonts() and ui.size / 100 or 1;
+    local pushed = false;
+    if ui.scale ~= 1 then
+        pushed = pcall(function()
+            imgui.PushFont(imgui.GetFont(), imgui.GetFontSize() / ui.ratio * ui.scale);
+        end);
+        if not pushed then ui.can, ui.scale = false, 1; end
+    end
+    PAD_X, GAP = px(9), px(8);
+    return pushed;
+end
+
+local function screen()
+    local ok, w, h = pcall(function() return pair(imgui.GetIO().DisplaySize); end);
+    if ok and w and h and w > 0 and h > 0 then return w, h; end
+    return 6000, 4000;
+end
+
+-- After a change of size: the window as much bigger or smaller, kept on the screen.
+local function growWindow()
+    if ui.grow == nil or ui.win == nil then return; end
+    local sw, sh = screen();
+    local w, h = math.min(ui.win.w * ui.grow, sw), math.min(ui.win.h * ui.grow, sh);
+    local always = rawget(_G, 'ImGuiCond_Always') or 1;
+    imgui.SetNextWindowSize({ w, h }, always);
+    imgui.SetNextWindowPos({ math.max(0, math.min(ui.win.x, sw - w)), math.max(0, math.min(ui.win.y, sh - h)) }, always);
+    ui.grow = nil;
+end
+
+-- where the window is now (inside it)
+local function noteWindow()
+    local ok, w, h = pcall(function() return pair(imgui.GetWindowSize()); end);
+    local ok2, x, y = pcall(function() return pair(imgui.GetWindowPos()); end);
+    if ok and ok2 and w and h and x and y then ui.win = { w = w, h = h, x = x, y = y }; end
+end
 
 local function textW(s)
     s = tostring(s or ''):gsub('##.*$', '');
@@ -882,7 +992,7 @@ end
 -- (lines: how many lines of controls to make room for where this ImGui can't size it by itself)
 local function card(id, lines, fn)
     styled({ { 'ImGuiCol_ChildBg', C.panel2 } }, {}, function()
-        region(id, 0, lines * (frameH() + 7) + 24, true, fn, true);
+        region(id, 0, lines * (frameH() + px(7)) + px(24), true, fn, true);
     end);
 end
 
@@ -975,7 +1085,7 @@ local function jobsTab()
     if imgui.BeginTable('##xifedit_jobs', 3, flags) then
         local ok, err = pcall(function()
             imgui.TableSetupColumn('JOB', rawget(_G, 'ImGuiTableColumnFlags_WidthStretch') or 0);
-            imgui.TableSetupColumn('LEVEL', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, 160);
+            imgui.TableSetupColumn('LEVEL', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, px(160));
             imgui.TableSetupColumn('SET', rawget(_G, 'ImGuiTableColumnFlags_WidthFixed') or 0, actW);
             imgui.TableNextRow();
             imgui.TableNextColumn(); subheading('Job');
@@ -1000,7 +1110,7 @@ local function jobsTab()
                 end
                 imgui.TableNextColumn();
                 if isMain then
-                    imgui.PushItemWidth(150);
+                    imgui.PushItemWidth(px(150));
                     if imgui.InputInt('##xifedit_level', S.edit.level, 1, 5) then
                         local l = math.max(1, math.min(r.maxLevel, S.edit.level[1]));
                         S.edit.level[1] = l;
@@ -1163,7 +1273,7 @@ local function itemsTab()
         flowStart();
         flow(textW('Gil') + GAP + 190);
         txt('Gil'); same();
-        imgui.PushItemWidth(190);
+        imgui.PushItemWidth(px(190));
         if imgui.InputInt('##xifedit_gil', S.edit.gil, 1000, 100000) then
             local g = math.max(0, math.min(r.gilMax, S.edit.gil[1]));
             S.edit.gil[1] = g;
@@ -1186,14 +1296,14 @@ local function itemsTab()
     local f = S.filter;
     -- the filters: each control goes on the line if it fits, else on the next
     flowStart();
-    local findW = math.min(320, math.max(180, row.w * 0.45));
+    local findW = math.min(px(320), math.max(px(180), row.w * 0.45));
     flow(findW);
     imgui.PushItemWidth(findW);
     imgui.InputText('##xifedit_find', S.find, 48);
     imgui.PopItemWidth();
     flow(textW('Qty') + GAP + 120);
     txt('Qty'); same();
-    imgui.PushItemWidth(120);
+    imgui.PushItemWidth(px(120));
     imgui.InputInt('##xifedit_qty', S.qty, 1, 12);
     imgui.PopItemWidth();
     if S.qty[1] < 1 then S.qty[1] = 1; end
@@ -1226,7 +1336,7 @@ local function itemsTab()
     if S.giveBag == MAIL then
         flow(textW('from') + GAP + 170);
         txt('from'); same();
-        imgui.PushItemWidth(170);
+        imgui.PushItemWidth(px(170));
         imgui.InputText('##xifedit_sender', S.sender, 16);
         imgui.PopItemWidth();
         local from = S.sender[1]:match('^%s*(.-)%s*$');
@@ -1291,8 +1401,8 @@ local function itemsTab()
         hideRare = f.hideRare[1], hideEx = f.hideEx[1], giveable = f.giveable[1], sort = f.sort }, r.maxLevel);
 
     local w, h = avail();
-    h = math.max(160, h);
-    local catW = math.min(math.max(textW('    Ammo & Misc: Fishing Gear  (999)') + 30, 200), w * 0.42);
+    h = math.max(px(160), h);
+    local catW = math.min(math.max(textW('    Ammo & Misc: Fishing Gear  (999)') + px(30), px(200)), w * 0.42);
     region('##xifedit_cats', catW, h, true, categoriesPane);
     same();
     region('##xifedit_results', 0, h, true, function() resultsPane(list, r.maxLevel); end);
@@ -1674,7 +1784,7 @@ local function spellsTab()
 
     local f = S.spellFilter;
     flowStart();
-    local findW = math.min(320, math.max(180, row.w * 0.45));
+    local findW = math.min(px(320), math.max(px(180), row.w * 0.45));
     flow(findW);
     imgui.PushItemWidth(findW);
     imgui.InputText('##xifedit_spellfind', S.spellFind, 48);
@@ -1943,7 +2053,7 @@ local function shownCount(n)
 end
 
 local function searchBox(id, buf)
-    local findW = math.min(320, math.max(180, row.w * 0.45));
+    local findW = math.min(px(320), math.max(px(180), row.w * 0.45));
     flow(findW);
     imgui.PushItemWidth(findW);
     imgui.InputText(id, buf, 48);
@@ -2667,7 +2777,7 @@ local function header()
     fontScale(1.0);
     local v = 'v' .. addon.version .. ' - by NaturalGhast';
     flow(textW(v)); txt(v, C.muted);
-    local function addPill(label, kind) flow(textW(label) + 16); pill(label, kind); end
+    local function addPill(label, kind) flow(textW(label) + px(16)); pill(label, kind); end
     if S.isLocal then
         addPill(S.refused and 'Refused' or (S.server and 'Your world on this PC' or (S.status or 'Not asked yet')),
                 S.refused and 'bad' or (S.server and 'ok' or 'warn'));
@@ -2683,6 +2793,15 @@ local function header()
         elseif S.server then flow(buttonW('Refresh')); if button('Refresh') then S.result = nil; ask('hello'); end end
     else
         addPill('Not available here', 'bad');
+    end
+    if ui.can then
+        flow(textW('Size') + GAP + px(110));
+        txt('Size', C.muted); same();
+        imgui.PushItemWidth(px(110));
+        imgui.SliderInt('##xifedit_size', ui.slider, SIZE_MIN, SIZE_MAX, '%d%%');
+        -- on letting go: a window that grew under the mouse would move the slider away from it
+        if imgui.IsItemDeactivatedAfterEdit() then setSize(tonumber(ui.slider[1]) or 100, true); end
+        imgui.PopItemWidth();
     end
 end
 
@@ -2712,7 +2831,7 @@ local function pending()
             atRight(x0, w, xW);
             if button('x##xifedit_unq' .. i, 'ghost') then table.remove(S.queue, i); break; end
         end
-        imgui.Indent(16);
+        imgui.Indent(px(16));
         for _, line in ipairs(op.auto or {}) do
             txt('auto', C.auto); same(); wrapped(line);
         end
@@ -2721,7 +2840,7 @@ local function pending()
         if op.ok == false and op.bypass and not S.applying then
             if button('Bypass##xifedit_byp' .. i, 'pend') then bypass(op); end
         end
-        imgui.Unindent(16);
+        imgui.Unindent(px(16));
     end
     imgui.Spacing();
     wrapped('Each change is sent top to bottom when you Apply. The server checks each one again; an error stops the ' ..
@@ -2748,13 +2867,13 @@ end
 local function body()
     local total, h = avail();
     local navW = 0;
-    for _, t in ipairs(TABS) do navW = math.max(navW, buttonW(t[2]) + 24); end
+    for _, t in ipairs(TABS) do navW = math.max(navW, buttonW(t[2]) + px(24)); end
     region('##xifedit_nav', navW, h, false, nav);
     same();
     local w = avail();
-    local pendW = math.min(420, math.max(260, total * 0.27));
+    local pendW = math.min(px(420), math.max(px(260), total * 0.27));
     styled({ { 'ImGuiCol_ChildBg', C.panel } }, { { 'ImGuiStyleVar_WindowPadding', { 18, 16 } } }, function()
-        region('##xifedit_panel', math.max(300, w - pendW - GAP), h, true, function()
+        region('##xifedit_panel', math.max(px(300), w - pendW - GAP), h, true, function()
             if not S.isLocal then
                 heading('Not available here');
                 wrapped(S.why, C.bad);
@@ -2780,14 +2899,19 @@ end
 local function draw()
     if not S.open[1] then return; end
     uid = 0;
-    imgui.SetNextWindowSize({ 1320, 800 }, ImGuiCond_FirstUseEver);
-    pcall(imgui.SetNextWindowSizeConstraints, { 820, 480 }, { 6000, 4000 });
+    local sized = startSize();
+    local sw, sh = screen();
+    imgui.SetNextWindowSize({ math.min(px(1320), sw), math.min(px(800), sh) }, ImGuiCond_FirstUseEver);
+    pcall(imgui.SetNextWindowSizeConstraints, { math.min(px(820), sw), math.min(px(480), sh) }, { 6000, 4000 });
+    growWindow();
     local n = push(WINDOW_COLORS, WINDOW_VARS);
+    if ui.scale ~= 1 then n.v = n.v + push(nil, { { 'ImGuiStyleVar_ScrollbarSize', 14 } }).v; end
     local shown = imgui.Begin('XI Forever Character Editor##xifedit', S.open, rawget(_G, 'ImGuiWindowFlags_NoCollapse') or 0);
     local ok, err = true, nil;
     if shown then
         ok, err = pcall(function()
             if S.drawError then wrapped('Window error: ' .. S.drawError, C.bad); end
+            noteWindow();
             header();
             imgui.Separator();
             body();
@@ -2795,6 +2919,7 @@ local function draw()
     end
     imgui.End();
     pop(n);
+    if sized then pcall(imgui.PopFont); end
     if not ok then
         -- shown in the window instead of unloading the add-on; printed once to the log
         if S.drawError ~= tostring(err) then
@@ -2809,6 +2934,7 @@ end
 -------------------------------------------------------------------------------- events
 ashita.events.register('load', 'xifedit_load', function ()
     checkLocal();
+    loadSize();
     -- one line in the chat log, so a player whose add-on loads with the game knows how to open it
     if S.isLocal then
         print('[xifedit] Character Editor v' .. addon.version .. ' loaded. Type /xifedit to open it.');
@@ -2822,6 +2948,14 @@ ashita.events.register('command', 'xifedit_command', function (e)
     local args = e.command:args();
     if #args == 0 or args[1]:lower() ~= '/xifedit' then return; end
     e.blocked = true;
+    local word = args[2] and args[2]:lower() or '';
+    if word == 'size' or word == 'scale' then                   -- "/xifedit size 150", for a window too small to read
+        local percent = tonumber(((args[3] or ''):gsub('%%$', '')));
+        if percent then setSize(percent, true); end
+        print(string.format('[xifedit] Size %d%%. /xifedit size %d to %d.', ui.size, SIZE_MIN, SIZE_MAX));
+        if ui.can == false then print('[xifedit] This Ashita can\'t change the size of the window\'s text.'); end
+        if percent == nil or S.open[1] then return; end
+    end
     S.open[1] = not S.open[1];
     if S.open[1] and S.isLocal and S.server == nil and not S.busy then ask('hello'); end
 end);

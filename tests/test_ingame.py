@@ -924,10 +924,12 @@ class ServerModuleTests(unittest.TestCase):
     def test_long_answers_are_split_between_words(self):
         said = self.run_cmd("state", coop="return { hosting = true, world = 'w' }")
         self.assertTrue(all(len(s) <= 140 for s in said), said)
-        self.assertTrue(said[1].startswith("xifedit:more|") and len(said) == 2)
-        whole = said[0].split("|", 2)[2] + " " + said[1][len("xifedit:more|"):]
+        self.assertTrue(len(said) > 1 and all(s.startswith("xifedit:more|") for s in said[1:]))
+        whole = " ".join([said[0].split("|", 2)[2]] + [s[len("xifedit:more|"):] for s in said[1:]])
         self.assertEqual(whole, "This world is open to co-op visitors: the character editor works only while it is private "
-                                "(turn hosting off on the launcher's CO-OP page, then PLAY again).")
+                                "(on the launcher's CO-OP page, stop hosting, then PLAY again). Is co-op already off there? "
+                                "The launcher then left the world open: turn co-op on, PLAY once without hosting, and it is "
+                                "private again.")
 
     def test_hosting_world_refuses(self):
         said = self.run_cmd("state", coop="return { hosting = true, world = 'w' }")
@@ -1085,6 +1087,66 @@ class AddonTests(unittest.TestCase):
         lua.execute("hear({ 'hello|' .. addon.version .. '|private' }); state(); frame()")
         self.assertIn("Your world on this PC", chips())
         self.assertFalse(any(c.startswith("World has v") for c in chips()))
+
+    def sized_window(self, folder):
+        """The window with an ImGui that draws fonts at a size, as Ashita's does (1.92), on a 1920x1080 screen."""
+        lua = self.window(folder)
+        lua.execute("""
+            local im = package.loaded['imgui']
+            ashita.fs = { create_dir = function(path) made = path end }
+            fonts, nextSize, widths, vars, drags = { 20 }, nil, {}, {}, nil      -- Ashita's own scale: 1.25 on 16
+            im.GetFont = function() return 'font' end
+            im.GetFontSize = function() return fonts[#fonts] end
+            im.PushFont = function(font, size) fonts[#fonts + 1] = size * 1.25 end
+            im.PopFont = function() fonts[#fonts] = nil end
+            im.GetIO = function() return { DisplaySize = { x = 1920, y = 1080 } } end
+            im.GetWindowSize = function() return 1320, 800 end
+            im.GetWindowPos = function() return 400, 200 end
+            im.SetNextWindowSize = function(size, cond) if cond == 1 then nextSize = { size[1], size[2] } end end
+            im.SetNextWindowPos = function(pos) nextPos = { pos[1], pos[2] } end
+            im.Begin = function() shownAt = fonts[#fonts] return true end
+            im.SliderInt = function(id, buf) if drags then buf[1] = drags end return drags ~= nil end
+            im.IsItemDeactivatedAfterEdit = function() local d = drags drags = nil return d ~= nil end
+            ImGuiStyleVar_FramePadding = 11
+            im.PushStyleVar = function(id, v) if id == 11 then vars[#vars + 1] = v[1] end end
+        """)
+        return lua
+
+    def test_size_slider(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "config", "addons", "xifedit"))
+            saved = os.path.join(folder, "config", "addons", "xifedit", "size.txt")
+            lua = self.sized_window(folder)
+            g = lua.globals()
+            lua.execute("frame()")
+            self.assertEqual((g.shownAt, g.vars[1], len(g.fonts)), (20, 9, 1))         # 100%: as it always was
+            lua.execute("drags = 152; frame(); vars = {}; frame()")                     # let go at 152: the nearest 5
+            self.assertEqual((g.shownAt, g.vars[1], len(g.fonts)), (30, 14, 1))        # text and padding; fonts popped
+            self.assertEqual((list(g.nextSize.values()), list(g.nextPos.values())), ([1920, 1080], [0, 0]))   # on screen
+            with open(saved) as handle:
+                self.assertEqual(handle.read(), "150")
+            again = self.sized_window(folder)                                           # the next time the game starts
+            again.execute("fire('load'); frame()")
+            self.assertEqual(again.globals().shownAt, 30)
+            self.assertIsNone(again.globals().nextSize)                                 # ImGui kept the window's own size
+
+    def test_size_command(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lua = self.sized_window(folder)
+            g = lua.globals()
+            lua.execute("frame(); fire('command', { command = '/xifedit size 500' }); frame()")
+            self.assertEqual(g.shownAt, 40)                                             # no more than 200%, window still open
+            lua.execute("fire('command', { command = '/xifedit scale 75%' }); frame()")
+            self.assertEqual(g.shownAt, 15)
+            lua.execute("fire('command', { command = '/xifedit size' }); shownAt = nil; frame()")
+            self.assertEqual((g.shownAt, list(g.printed.values())[-1]), (15, "[xifedit] Size 75%. /xifedit size 75 to 200."))
+
+    def test_no_slider_where_fonts_have_no_size(self):
+        lua = self.window()
+        lua.execute("slid = false; package.loaded['imgui'].SliderInt = function() slid = true end")
+        lua.execute("frame(); fire('command', { command = '/xifedit size 150' }); frame()")
+        self.assertFalse(lua.globals().slid)
+        self.assertIn("can't change the size", list(lua.globals().printed.values())[-1])
 
     def test_give_an_item_through_pending_changes(self):
         lua = self.window()

@@ -85,6 +85,7 @@ The in-game editor never works over a network connection. It checks that twice, 
   - the server is **not an XI: Forever Offline world started by its launcher**. The launcher writes `coop_config.lua` every time it starts the world, and the world loads its co-op script. Any other server has neither, so it is refused;
   - the character is a **co-op visitor** from another world;
   - the world is **hosting co-op**, open to other PCs. With hosting off, the launcher points the whole world at `127.0.0.1`, so only a game on this PC can play in it.
+    - *Refused though co-op is off?* The launcher makes the world private again only at a **PLAY with co-op still turned on**. If you stopped hosting and turned co-op off before the next PLAY, the world was left open: on the CO-OP page press **TURN CO-OP ON**, don't host, and **PLAY** once. Then turn co-op off again if you like.
 
 ## Install
 
@@ -100,7 +101,7 @@ They share the desktop app's version number (2.0.11). Use both halves from the s
 2. Open its **In-game add-on** tab. It shows what's installed and the version the app carries.
 3. Press **Install the add-on** (or **Update to v…**). Leave **Load it with the game** ticked to have the add-on start with the game.
 4. Restart the world so it loads the server half: **STOP** in the launcher, then **PLAY**.
-5. In the game, type `/xifedit`. If the game was already open when you installed, type `/addon load xifedit` first (or `/addon reload xifedit` after an update).
+5. In the game, type `/xifedit`. Too small to read? Drag the **Size** slider at the top of the window (75% to 200%), or type `/xifedit size 150`. If the game was already open when you installed, type `/addon load xifedit` first (or `/addon reload xifedit` after an update).
 
 The button puts the two files where the manual steps below do, and with **Load it with the game** adds the line `/addon load xifedit` to the launcher's Ashita startup script. **Remove** on the same tab takes all of it out again.
 
