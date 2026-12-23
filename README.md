@@ -16,6 +16,8 @@ It also comes as a window **inside the game**: an Ashita add-on that edits your 
 
 ![The editor: the Jobs tab, and the pending changes with the steps each one adds](docs/screenshot.png)
 
+**New in 2.0.12:** the in-game window has a **Size** slider, 75% to 200%, for text that is hard to read (or type `/xifedit size 150`). When it refuses because the world is open to co-op visitors though co-op is off, it now says how to make the world private again: on the launcher's CO-OP page turn co-op on, PLAY once without hosting. Update the add-on on the app's In-game add-on tab, then restart the world.
+
 **New in 2.0.11:** mannequins from the editor now get their race: given before, they stood as a Hume and took no gear. Fix them with the **Fix** button on Items & Points, or just open the in-game window, then re-enter the Mog House. The item filters take a level range ("Level 30 to 50"), to leave out the level 1 gear. Update the add-on on the app's In-game add-on tab, then restart the world.
 
 **New in 2.0.10:** works on XI: Forever Offline v0.4.22, which moved the spells out of the database (the "spell_list doesn't exist" error). Echo Drops can be given in the game again, Therion Ichor is in the points list, and the Item Browser's "Up to level" box goes to 99 again (giving gear above the level cap is still refused). Update the add-on on the app's In-game add-on tab, then restart the world.
